@@ -19,6 +19,7 @@
 #include "client/screen/ios/IosBridge.h"
 #include "util/Logger.h"
 #include "client/misc/ReplayStore.h"
+#include "client/misc/ReplayWorldExport.h"
 
 #include "../ScreenManager.h"
 
@@ -210,6 +211,7 @@ ios::Strings ClickGUI::makeStrings() {
     s.noRecordingsHint = LocalizeString::get("client.ui.replay.noneHint");
     s.markersCount = replaceAll(LocalizeString::get("client.ui.replay.markers"), L"{}", L"%d");
     s.deleteReplay = LocalizeString::get("client.ui.replay.delete");
+    s.openInMinecraft = LocalizeString::get("client.ui.replay.openInMinecraft");
     s.follow = LocalizeString::get("client.ui.replay.follow");
     s.addKeyframe = LocalizeString::get("client.ui.replay.addKeyframe");
     s.clearKeyframes = LocalizeString::get("client.ui.replay.clearKeyframes");
@@ -227,6 +229,7 @@ ios::Strings ClickGUI::makeStrings() {
 
 ClickGUI::~ClickGUI() {
     if (marketThread.joinable()) marketThread.join();
+    if (replayOpenThread.joinable()) replayOpenThread.join();
 }
 
 void ClickGUI::startMarketFetch() {
@@ -354,6 +357,69 @@ void ClickGUI::fillReplay(ios::Frame& f) {
     f.replay.load = [](uint64_t id) {
         return ReplayStore::get().load(id);
     };
+    f.replay.openInMinecraft = [this](std::shared_ptr<ios::ReplayClip> clip) {
+        startReplayOpen(std::move(clip));
+    };
+    f.replay.openBusy = replayOpen->busy.load();
+    {
+        std::lock_guard<std::mutex> lock(replayOpen->m);
+        f.replay.openStatus = replayOpen->status;
+        f.replay.openFailed = replayOpen->failed;
+    }
+}
+
+void ClickGUI::startReplayOpen(std::shared_ptr<ios::ReplayClip> clip) {
+    auto state = replayOpen;
+    if (!clip || state->busy.load()) return;
+    if (replayOpenThread.joinable()) replayOpenThread.join(); // the previous job has finished (busy is false)
+
+    state->busy = true;
+    {
+        std::lock_guard<std::mutex> lock(state->m);
+        state->status = LocalizeString::get("client.ui.replay.openBusy");
+        state->failed = false;
+    }
+    replayOpenThread = std::thread([state, clip]() {
+        std::wstring status;
+        bool failed = false;
+        try {
+            namespace fs = std::filesystem;
+            const fs::path worlds = replayexport::activeWorldsDir();
+            if (worlds.empty()) {
+                status = LocalizeString::get("client.ui.replay.openNoFolder");
+                failed = true;
+            } else {
+                replayexport::Options opt;
+                opt.folderName = L"Ma4Replay";
+                std::error_code ec;
+                const bool existed = fs::is_directory(worlds / opt.folderName, ec);
+                auto res = replayexport::writeWorld(*clip, worlds, opt);
+                if (!res.ok) {
+                    status = replaceAll(LocalizeString::get("client.ui.replay.openFailed"), L"{}",
+                                        std::wstring(res.error.begin(), res.error.end()));
+                    failed = true;
+                } else if (existed && !state->createdThisSession) {
+                    status = LocalizeString::get("client.ui.replay.openDone");
+                } else {
+                    state->createdThisSession = true;
+                    status = LocalizeString::get("client.ui.replay.openRestart");
+                }
+            }
+        } catch (std::exception const& e) {
+            status = replaceAll(LocalizeString::get("client.ui.replay.openFailed"), L"{}",
+                                std::wstring(e.what(), e.what() + std::strlen(e.what())));
+            failed = true;
+        } catch (...) {
+            status = replaceAll(LocalizeString::get("client.ui.replay.openFailed"), L"{}", L"?");
+            failed = true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(state->m);
+            state->status = status;
+            state->failed = failed;
+        }
+        state->busy = false;
+    });
 }
 
 void ClickGUI::fillClientSettings(ios::Frame& f) {

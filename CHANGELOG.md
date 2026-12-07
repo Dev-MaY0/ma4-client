@@ -3,6 +3,31 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.6.0] - 2026-12-07
+
+### Added
+- **Experimental: play a recording back inside the real Minecraft** ("Open in Minecraft" in the replay viewer). The
+  recorded blocks are written as an ordinary Bedrock world (`level.dat` + a LevelDB log with the chunks, in the format of a
+  world made by 1.26.65 itself), so the game renders the replay with its own renderer, lighting and textures. The world is a
+  creative, void-generator world named **Ma4 Replay** (no mob spawning, no daylight / weather cycle, cheats on) written
+  to the minecraftWorlds folder of the account the game is signed in with. The first export creates the world folder,
+  Minecraft only lists folders that existed when it started, so restart the game once; later exports refill the same
+  folder in place (while the game sits on the title screen / world list).
+- **Mobs and players move again.** The world carries a behavior pack with a `@minecraft/server` script that spawns every
+  recorded entity (pig, cow, zombie ... the recorded type, an armor stand named after the player for players and unknown
+  types) and teleports it along its recorded path every tick. Playback controls are chat commands:
+  `/scriptevent ma4:pause`, `ma4:play`, `ma4:toggle`, `ma4:restart`, `ma4:seek <seconds>`, `ma4:skip <seconds>`,
+  `ma4:speed <x>`; an action bar shows the playback time. Mobs get fire and damage resistance so they survive walls.
+- `client/misc/ReplayWorldExport.*` (game independent) and `tools/ui-harness/worldexport.exe`, which writes a world from a
+  synthetic clip (`worldexport.exe <minecraftWorlds> [radius] [folder]`, `--clean` removes the replay worlds again).
+- The viewer shows the status of the export under the transport buttons; the camera-path hint is hidden when it does not
+  fit next to the new button.
+
+### Not done yet (known limits)
+- Player skins (players are armor stands), block states (stairs / doors / slabs come out as their default state), walking
+  animations (mobs slide), automatic joining / a Replay button on the Minecraft home screen. Only verified on the GDK
+  build 1.26.65 (Windows); a new world folder needs one game restart.
+
 ## [1.5.1] - 2026-12-07
 
 ### Fixed

@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -61,7 +62,19 @@ private:
     void fillModules(ios::Frame& f);
     void fillClientSettings(ios::Frame& f);
     void fillReplay(ios::Frame& f);
+    void startReplayOpen(std::shared_ptr<ios::ReplayClip> clip);
     bool fillDetail(uint64_t id, ios::ModuleDetail& out);
+
+    /// "Open in Minecraft": the world is written on a worker thread (a long clip is several MB of chunk data).
+    struct ReplayOpenState {
+        std::mutex m;
+        std::wstring status;
+        bool failed = false;
+        std::atomic<bool> busy { false };
+        bool createdThisSession = false; // the placeholder world was created while this game session runs: needs a restart
+    };
+    std::shared_ptr<ReplayOpenState> replayOpen = std::make_shared<ReplayOpenState>();
+    std::thread replayOpenThread;
 
     ios::Shell shell;
     std::vector<MarketEntry> market;

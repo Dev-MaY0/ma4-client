@@ -723,6 +723,11 @@ namespace ios {
 
             // bottom row: camera path toggle + clear + delete
             float by = panel.bottom - S(26.f);
+            float dw = ui.textWidth(f.str.deleteReplay, TextStyle(Font::Semibold, S(15.f), pal.red)) + S(30.f);
+            Rect del(panel.right - padX - dw, by - S(16.f), panel.right - padX, by + S(16.f));
+            float ow = ui.textWidth(f.str.openInMinecraft, TextStyle(Font::Semibold, S(15.f), pal.accent)) + S(30.f);
+            Rect opn(del.left - S(12.f) - ow, by - S(16.f), del.left - S(12.f), by + S(16.f));
+            const float leftLimit = f.replay.openInMinecraft ? opn.left - S(14.f) : del.left - S(14.f);
             bool canPath = viewer_.keys.size() >= 2;
             ui.text(Rect(panel.left + padX, by - S(14.f), panel.left + padX + S(130.f), by + S(14.f)), f.str.cameraPath,
                     TextStyle(Font::Regular, S(15.f), canPath ? pal.label : pal.tertiaryLabel, HAlign::Leading,
@@ -734,9 +739,13 @@ namespace ios {
                 viewer_.follow = !pathOn;
             }
             if (!canPath) {
-                ui.text(Rect(sw.right + S(12.f), by - S(14.f), sw.right + S(12.f) + S(300.f), by + S(14.f)),
-                        f.str.cameraPathHint,
-                        TextStyle(Font::Regular, S(12.f), pal.tertiaryLabel, HAlign::Leading, VAlign::Center));
+                // only when it fits between the toggle and the buttons on the right
+                TextStyle hs(Font::Regular, S(12.f), pal.tertiaryLabel, HAlign::Leading, VAlign::Center);
+                float hw = ui.textWidth(f.str.cameraPathHint, hs);
+                if (sw.right + S(12.f) + hw <= leftLimit) {
+                    ui.text(Rect(sw.right + S(12.f), by - S(14.f), sw.right + S(12.f) + hw + S(4.f), by + S(14.f)),
+                            f.str.cameraPathHint, hs);
+                }
             } else {
                 Rect clr(sw.right + S(16.f), by - S(15.f), sw.right + S(16.f) + S(76.f), by + S(15.f));
                 if (ui.button(Ui::hashId("replay.clearkeys"), clr, f.str.clearKeyframes, ButtonKind::Gray, 14.f,
@@ -746,13 +755,25 @@ namespace ios {
                 }
             }
 
-            float dw = ui.textWidth(f.str.deleteReplay, TextStyle(Font::Semibold, S(15.f), pal.red)) + S(30.f);
-            Rect del(panel.right - padX - dw, by - S(16.f), panel.right - padX, by + S(16.f));
             if (ui.button(Ui::hashId("replay.delete"), del, f.str.deleteReplay, ButtonKind::Destructive, 15.f,
                           interactive)) {
                 if (f.replay.remove) f.replay.remove(detailId_);
                 detailOpen_ = false;
                 viewer_ = Viewer {};
+            }
+
+            // write the recording as a real Minecraft world
+            if (f.replay.openInMinecraft) {
+                if (ui.button(Ui::hashId("replay.openmc"), opn, f.str.openInMinecraft, ButtonKind::Tinted, 15.f,
+                              interactive && !f.replay.openBusy)) {
+                    f.replay.openInMinecraft(viewer_.clip);
+                }
+                if (!f.replay.openStatus.empty()) {
+                    Rect st(panel.right - padX - S(460.f), by - S(42.f), panel.right - padX, by - S(22.f));
+                    ui.text(st, f.replay.openStatus,
+                            TextStyle(Font::Regular, S(12.f), f.replay.openFailed ? pal.red : pal.secondaryLabel,
+                                      HAlign::Trailing, VAlign::Center));
+                }
             }
         }
 

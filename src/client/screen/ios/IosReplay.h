@@ -105,6 +105,11 @@ namespace ios {
         std::function<void()> addMarker;
         std::function<void(uint64_t)> remove;
         std::function<std::shared_ptr<ReplayClip>(uint64_t)> load;
+        /// Writes the recording as a real Minecraft world (replayexport) on a worker thread; `openStatus` reports progress.
+        std::function<void(std::shared_ptr<ReplayClip>)> openInMinecraft;
+        bool openBusy = false;
+        std::wstring openStatus; // empty when there is nothing to say
+        bool openFailed = false;
     };
 
 } // namespace ios

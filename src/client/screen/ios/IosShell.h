@@ -152,6 +152,7 @@ namespace ios {
         std::wstring noRecordingsHint = L"Start a recording, play, and it will show up here.";
         std::wstring markersCount = L"%d markers";
         std::wstring deleteReplay = L"Delete Recording";
+        std::wstring openInMinecraft = L"Open in Minecraft";
         std::wstring follow = L"Follow";
         std::wstring addKeyframe = L"Add Keyframe";
         std::wstring clearKeyframes = L"Clear";
