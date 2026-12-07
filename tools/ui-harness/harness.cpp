@@ -331,7 +331,7 @@ static void buildFrame(Frame& f, Env& e, bool hudPreview) {
     f.replay.toggleRecording = [] {};
     f.replay.addMarker = [] {};
     f.replay.remove = [](uint64_t) {};
-    f.version = L"v1.5.0";
+    f.version = L"v1.5.1";
     f.str.appName = L"ma4";
     f.logo = e.logo.Get();
     struct M {
@@ -520,6 +520,7 @@ static void buildFrame(Frame& f, Env& e, bool hudPreview) {
 
 static std::wstring g_search;
 static bool g_press = false;
+static bool g_release = false; // with g_press: the button comes up again 6 frames before the end (a complete click)
 
 static void renderScenario(Env& e, const wchar_t* out, bool light, bool bright, Section sec, bool detail, int popover,
                            bool colorSheet, float mouseX, float mouseY, float scroll, int frames = 90, bool preview = true,
@@ -566,7 +567,7 @@ static void renderScenario(Env& e, const wchar_t* out, bool light, bool bright, 
         Input in;
         in.mouse = Vec2(mouseX, mouseY);
         in.dt = 1.f / 60.f;
-        in.down = g_press && i >= frames - 14;
+        in.down = g_press && i >= frames - 14 && !(g_release && i >= frames - 6);
         in.pressed = g_press && i == frames - 14;
         in.wheel = (i == frames - 40) ? scroll : 0.f;
         ui.beginFrame(g, in, pal, scale, rtl);
@@ -942,6 +943,18 @@ int wmain(int argc, wchar_t** argv) {
     g_worldCam = 2;
     renderScenario(e, p(L"27_world_free.png").c_str(), true, true, Section::Replay, false, -1, false, 1500, 900, 0, 150);
     g_world = false;
+    // a real click (press + release) on the "3D" chip of the 2D viewer must switch it to 3D, and a second click on the
+    // camera chip must change the camera (the pan / zoom drag of the canvas must not swallow the click)
+    g_press = true;
+    g_release = true;
+    renderScenario(e, p(L"28_click_3d_chip.png").c_str(), false, false, Section::Replay, false, -1, false, 1521, 247, 0, 120);
+    g_world = true;
+    g_worldCam = 0;
+    g_cam3d[0] = 200.f, g_cam3d[1] = 24.f, g_cam3d[2] = 13.f;
+    renderScenario(e, p(L"29_click_camera_chip.png").c_str(), false, false, Section::Replay, false, -1, false, 1446, 247, 0, 150); // Chase -> POV
+    g_world = false;
+    g_press = false;
+    g_release = false;
     g_replayViewer = false;
     g_search = L"c";
     renderScenario(e, p(L"15_search_focus.png").c_str(), false, false, Section::All, false, -1, false, 1500, 900, 0);

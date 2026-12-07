@@ -240,7 +240,9 @@ namespace ios {
             bool hovered = false;
         };
         /// Press inside `r` starts a drag that stays active until the button is released.
-        DragResult drag(uint64_t id, Rect const& r);
+        /// `holes`: rectangles inside `r` where a press does not start the drag (buttons laid over a draggable canvas). A drag
+        /// that is already running is not affected.
+        DragResult drag(uint64_t id, Rect const& r, std::vector<Rect> const* holes = nullptr);
         [[nodiscard]] uint64_t activeId() const { return activeId_; }
         void cancelActive() { activeId_ = 0; }
 

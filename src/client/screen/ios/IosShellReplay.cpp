@@ -435,7 +435,7 @@ namespace ios {
         // 3D: drag turns the camera around the player, the wheel moves it closer / further away.
         // World view: POV -> drag looks around, Free -> drag looks, the wheel sets the flying speed.
         if (use3D) {
-            auto d = ui.drag(Ui::hashId("replay.canvas"), view);
+            auto d = ui.drag(Ui::hashId("replay.canvas"), view, &viewer_.chipRects);
             if (interactive && d.began) viewer_.dragLast = ui.mouse();
             if (interactive && d.active) {
                 Vec2 m = ui.mouse();
@@ -465,7 +465,7 @@ namespace ios {
         }
         // pan / zoom
         if (!use3D) {
-            auto d = ui.drag(Ui::hashId("replay.canvas"), view);
+            auto d = ui.drag(Ui::hashId("replay.canvas"), view, &viewer_.chipRects);
             if (interactive && d.began) viewer_.dragLast = ui.mouse();
             if (interactive && d.active) {
                 Vec2 m = ui.mouse();
@@ -495,11 +495,13 @@ namespace ios {
             ui.text(chip, buf, cs);
 
             float rightEdge = canvas.right - S(12.f);
+            viewer_.chipRects.clear(); // read by the canvas drags above on the next frame
             if (have3D) {
                 // 2D / 3D
                 TextStyle ts3(Font::Semibold, S(13.f), viewer_.mode3d ? pal.accent : pal.secondaryLabel, HAlign::Center, VAlign::Center);
                 float w3 = ui.textWidth(f.str.view3d, ts3) + S(28.f);
                 Rect r3(rightEdge - w3, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                viewer_.chipRects.push_back(r3);
                 auto c3 = ui.click(Ui::hashId("replay.3d"), r3, interactive);
                 ui.materialPill(r3, r3.getHeight() * 0.5f);
                 if (c3.pressed) ui.rrect(r3, r3.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
@@ -514,6 +516,7 @@ namespace ios {
                     TextStyle cs3(Font::Semibold, S(13.f), pal.accent, HAlign::Center, VAlign::Center);
                     float wc = ui.textWidth(label, cs3) + S(28.f);
                     Rect rc3(rightEdge - wc, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                    viewer_.chipRects.push_back(rc3);
                     auto cc = ui.click(Ui::hashId("replay.worldcam"), rc3, interactive);
                     ui.materialPill(rc3, rc3.getHeight() * 0.5f);
                     if (cc.pressed) ui.rrect(rc3, rc3.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
@@ -530,6 +533,7 @@ namespace ios {
                     TextStyle cs3(Font::Semibold, S(13.f), viewer_.chase ? pal.accent : pal.secondaryLabel, HAlign::Center, VAlign::Center);
                     float wc = ui.textWidth(f.str.chase, cs3) + S(28.f);
                     Rect rc3(rightEdge - wc, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                    viewer_.chipRects.push_back(rc3);
                     auto cc = ui.click(Ui::hashId("replay.chase"), rc3, interactive);
                     ui.materialPill(rc3, rc3.getHeight() * 0.5f);
                     if (cc.pressed) ui.rrect(rc3, rc3.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
@@ -546,6 +550,7 @@ namespace ios {
                     TextStyle ws(Font::Semibold, S(13.f), viewer_.worldView ? pal.accent : pal.secondaryLabel, HAlign::Center, VAlign::Center);
                     float ww = ui.textWidth(f.str.world, ws) + S(28.f);
                     Rect rw(rightEdge - ww, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                    viewer_.chipRects.push_back(rw);
                     auto wc2 = ui.click(Ui::hashId("replay.world"), rw, interactive);
                     ui.materialPill(rw, rw.getHeight() * 0.5f);
                     if (wc2.pressed) ui.rrect(rw, rw.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
@@ -559,6 +564,7 @@ namespace ios {
                              VAlign::Center);
                 float mw = ui.textWidth(f.str.mapToggle, ms) + S(28.f);
                 Rect mr(rightEdge - mw, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                viewer_.chipRects.push_back(mr);
                 auto mc = ui.click(Ui::hashId("replay.map"), mr, interactive);
                 ui.materialPill(mr, mr.getHeight() * 0.5f);
                 if (mc.pressed) ui.rrect(mr, mr.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
@@ -569,6 +575,7 @@ namespace ios {
             if (!use3D && !viewer_.follow && !pathActive) {
                 float fw = ui.textWidth(f.str.follow, TextStyle(Font::Semibold, S(13.f), pal.accent)) + S(28.f);
                 Rect fr(rightEdge - fw, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                viewer_.chipRects.push_back(fr);
                 if (ui.button(Ui::hashId("replay.follow"), fr, f.str.follow, ButtonKind::Material, 13.f, interactive)) {
                     viewer_.follow = true;
                 }

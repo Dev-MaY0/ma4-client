@@ -387,7 +387,8 @@ namespace ios {
             Cam3D freeCam;
             float freeSpeed = 9.f;  // blocks per second
             bool mode3d = false;
-            bool chase = true;      // the camera follows the way the recorded player looks
+            std::vector<Rect> chipRects; // the buttons over the canvas (3D / camera / World / Map / Follow): a press there is not a drag
+            bool chase = true;     // the camera follows the way the recorded player looks
             float yaw3d = 0.f;      // degrees: offset to the player's yaw while chasing, absolute otherwise
             float pitch3d = 34.f;   // degrees the camera looks down
             float dist3d = 28.f;    // blocks from the player

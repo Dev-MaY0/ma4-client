@@ -3,6 +3,15 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.5.1] - 2026-12-07
+
+### Fixed
+- **The buttons over the replay canvas could not be pressed** (3D, World, Chase / POV / Free, Map, Follow): the canvas'
+  own drag (pan the map / turn the camera) took the mouse press before the buttons saw it, so a click on **3D** only
+  panned the map and switched *Follow* off. The buttons are now excluded from the canvas drag (`Ui::drag` got a list of
+  "holes"), so pressing them works while dragging anywhere else still pans / turns.
+- The harness can now simulate a complete click (press + release): scenes 28 (3D chip) and 29 (camera chip) check it.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added

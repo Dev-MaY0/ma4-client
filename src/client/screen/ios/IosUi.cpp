@@ -346,9 +346,17 @@ namespace ios {
         return res;
     }
 
-    Ui::DragResult Ui::drag(uint64_t id, Rect const& r) {
+    Ui::DragResult Ui::drag(uint64_t id, Rect const& r, std::vector<Rect> const* holes) {
         DragResult res;
         bool h = hit(r);
+        if (h && holes) {
+            for (auto const& hole : *holes) {
+                if (hit(hole)) {
+                    h = false;
+                    break;
+                }
+            }
+        }
         res.hovered = h && (activeId_ == 0 || activeId_ == id);
         if (h && in.pressed && activeId_ == 0) {
             activeId_ = id;
