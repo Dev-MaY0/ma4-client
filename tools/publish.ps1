@@ -131,8 +131,15 @@ if ($Version -and -not $NoTag) {
     & git -C $Root rev-parse -q --verify "refs/tags/$tag" *> $null
     if ($LASTEXITCODE -eq 0) {
         Write-Host "Tag $tag already exists - not moving it."
-    } elseif ((Invoke-Git tag -a $tag -m $Message) -ne 0) {
-        throw "git tag failed"
+    } else {
+        # the message goes through a file: a multi-line -m argument is split by Windows PowerShell 5.1
+        $tagFile = [IO.Path]::GetTempFileName()
+        try {
+            [IO.File]::WriteAllText($tagFile, $Message, (New-Object System.Text.UTF8Encoding($false)))
+            if ((Invoke-Git tag -a $tag -F $tagFile) -ne 0) { throw "git tag failed" }
+        } finally {
+            Remove-Item $tagFile -ErrorAction SilentlyContinue
+        }
     }
 }
 
