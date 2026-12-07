@@ -3,6 +3,21 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.3.0] - 2026-12-07
+
+### Added
+- **3D view in the Replay viewer** (the new **3D** chip on the map). The recorded surface of the world - the top block
+  colour and height of every column around you, which the recorder already stored - is drawn as blocky terrain in
+  perspective with fog and a sky, and the recorded path, markers, players (with names) and mobs stand in it.
+  - Camera: it circles the recorded player. **Drag** turns it (left / right) and tilts it (up / down), the **wheel** moves
+    it closer or further away, **Chase** makes it follow the way the recorded player looks (off = a fixed heading).
+    Playback, speed and the scrubber work as in 2D; a compass shows where north is.
+  - Players behind hills or trees stay visible as faint figures, so nobody is lost.
+  - Recordings made before this version already work: no new data is needed. Hills and trees show as they were at
+    recording time, caves, interiors and block models do not exist - it is the recorded surface, not the game's renderer.
+  - It is a software renderer (about 0.6 ms for a 720 x 405 picture on several threads, re-rendered only when the camera
+    or the playback moves), so it costs the game almost nothing.
+
 ## [1.2.0] - 2026-11-12
 
 ### Added

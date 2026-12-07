@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/icon.png" width="128" alt="ma4 icon"></p>
 
-# ma4 Client  <small>v1.2.0</small>
+# ma4 Client  <small>v1.3.0</small>
 
 **ma4 Client** is a DLL modification for Minecraft Bedrock Edition (Windows 10/11) with an iPhone / iOS styled
 interface, 30+ customizable modules, a HUD editor, a replay recorder and a JavaScript plugin system.
@@ -28,6 +28,10 @@ Rendered offline by [`tools/ui-harness`](tools/ui-harness) (same UI code as the 
 | Spotify HUD | Player list (Tab) |
 | --- | --- |
 | ![Spotify HUD](docs/screenshots/hud-spotify.png) | ![Player list](docs/screenshots/hud-tablist.png) |
+
+| Replay in 3D |
+| --- |
+| ![Replay 3D](docs/screenshots/replay-3d.png) |
 
 ## What is different from Latite
 
@@ -148,10 +152,15 @@ world).
 - The viewer shows the recorded session on the terrain map (path, players, mobs, markers) with a scrubber, speed
   control, pan / zoom and a keyframed camera path.
 
-It does **not** re-render the Minecraft world, so there is no free 3D camera inside the recorded world. That would
-require recording and re-creating chunks and entities inside the game's own renderer, which needs deep, game-version
-specific reverse engineering that cannot be validated here. Flarial's Replay Mod has no public documentation or source,
-so its exact behaviour was not reproduced.
+- The **3D** chip switches the viewer to a perspective view of the same map: the recorded surface as blocky terrain with
+  fog and sky, the path, markers, players and mobs standing in it. Drag to turn / tilt the camera around the player, wheel to
+  zoom, *Chase* to follow the player's heading.
+
+The 3D view is a stylised rendering of the **recorded surface** (top block of every column), not the game's renderer: there
+are no caves or interiors, no block models, and the camera cannot leave the area that was recorded. A free camera that
+shows the real world would need the recorder to store every block and entity model and the game's own renderer to draw
+them, which needs deep, game-version specific work that cannot be validated here. Flarial's Replay Mod has no public
+documentation or source, so its exact behaviour was not reproduced.
 
 ## Releasing (maintainers)
 

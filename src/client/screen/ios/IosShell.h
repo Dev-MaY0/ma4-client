@@ -4,6 +4,7 @@
 // host (the game's ClickGUI screen, or the standalone harness) rebuilds every frame.
 
 #include "IosReplay.h"
+#include "IosReplay3D.h"
 #include "IosText.h"
 #include "IosUi.h"
 
@@ -154,6 +155,8 @@ namespace ios {
         std::wstring cameraPath = L"Camera Path";
         std::wstring cameraPathHint = L"Add two or more keyframes to enable";
         std::wstring mapToggle = L"Map";
+        std::wstring view3d = L"3D";
+        std::wstring chase = L"Chase";
     };
 
     enum class Section {
@@ -216,6 +219,13 @@ namespace ios {
         void pushReplay(uint64_t id);
         /// Drops Direct2D bitmaps (terrain map). Call from the renderer cleanup event.
         void releaseDeviceResources() { viewer_.terrainBitmaps.clear(); }
+        /// Test hook (UI harness): switches the replay viewer to the 3D view with the given camera.
+        void viewerSet3D(bool on, float yawOffset, float pitchDown, float dist) {
+            viewer_.mode3d = on;
+            viewer_.yaw3d = yawOffset;
+            viewer_.pitch3d = pitchDown;
+            viewer_.dist3d = dist;
+        }
         void viewerSeek(float t, bool playing) {
             viewer_.time = t;
             viewer_.playing = playing;
@@ -269,6 +279,8 @@ namespace ios {
                              Rect const& view, bool interactive);
         float drawReplayRoot(Ui& ui, Frame& f, float x, float y, float w, Rect const& view, bool interactive);
         void drawReplayViewer(Ui& ui, Frame& f, Rect const& content, float offX, bool interactive);
+        void drawReplay3D(Ui& ui, Rect const& canvas, Rect const& view, ReplayClip& clip, ReplayFrame const& fa,
+                          ReplayFrame const& fb, float a, float pX, float pY, float pZ, float pYaw, bool interactive);
         void drawPopover(Ui& ui, Rect const& win);
         void drawColorSheet(Ui& ui, Frame& f, Rect const& win);
         void applyScroll(Ui& ui, Scroll& sc, Rect const& view, bool interactive);
@@ -297,6 +309,23 @@ namespace ios {
             bool terrainIndexed = false;
             std::unordered_map<int64_t, size_t> terrainIndex;                 // chunk key -> clip.terrain index
             std::unordered_map<int64_t, ComPtr<ID2D1Bitmap>> terrainBitmaps; // lazily built 16x16 chunk images
+            // ---- 3D view
+            struct Scene3D {
+                Terrain3D terrain;
+                Image3D img;
+                ComPtr<ID2D1Bitmap> bitmap;
+                int bw = 0, bh = 0;
+                uint64_t key = 0; // what the picture in `img` / `bitmap` was rendered for
+                Cam3D cam;
+            };
+            std::shared_ptr<Scene3D> scene3d;
+            bool mode3d = false;
+            bool chase = true;      // the camera follows the way the recorded player looks
+            float yaw3d = 0.f;      // degrees: offset to the player's yaw while chasing, absolute otherwise
+            float pitch3d = 34.f;   // degrees the camera looks down
+            float dist3d = 28.f;    // blocks from the player
+            float tx = 0.f, ty = 0.f, tz = 0.f, tyaw = 0.f; // smoothed point the camera circles
+            bool tInit = false;
             float camX = 0.f, camZ = 0.f, zoom = 6.f; // zoom = points per block
             Vec2 dragLast = {};
             std::vector<Key> keys;

@@ -216,6 +216,7 @@ ios::Strings ClickGUI::makeStrings() {
     s.cameraPath = LocalizeString::get("client.ui.replay.cameraPath");
     s.cameraPathHint = LocalizeString::get("client.ui.replay.cameraPathHint");
     s.mapToggle = LocalizeString::get("client.ui.replay.map");
+    s.chase = LocalizeString::get("client.ui.replay.chase");
     return s;
 }
 

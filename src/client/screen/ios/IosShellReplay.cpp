@@ -279,7 +279,11 @@ namespace ios {
             }
             viewer_.terrainIndexed = true;
         }
-        const bool drawTerrain = haveTerrain && viewer_.showTerrain;
+        const bool use3D = viewer_.mode3d && haveTerrain;
+        if (use3D) {
+            drawReplay3D(ui, canvas, view, clip, fa, fb, a, pX, pY, pZ, pYaw, interactive);
+        }
+        const bool drawTerrain = haveTerrain && viewer_.showTerrain && !use3D;
         if (drawTerrain) {
             auto heightAt = [&](ReplayTerrainChunk const& ch, int lx, int lz) -> int {
                 if (lx >= 0 && lx < 16 && lz >= 0 && lz < 16) return ch.height[static_cast<size_t>(lz * 16 + lx)];
@@ -345,7 +349,7 @@ namespace ios {
             // keep the path / labels readable on top of bright terrain
             ui.fillRect(canvas, pal.dark ? Col(0.f, 0.f, 0.f, 0.22f) : Col(1.f, 1.f, 1.f, 0.10f));
         }
-        {
+        if (!use3D) {
             // grid
             float gridBlocks = 1.f;
             const float steps[] = { 1.f, 2.f, 5.f, 10.f, 20.f, 50.f, 100.f, 200.f, 500.f, 1000.f };
@@ -423,8 +427,23 @@ namespace ios {
         ui.popClipRRect();
         ui.strokeSmooth(canvas, R, pal.cardBorder, std::max(1.f, S(0.5f)));
 
+        // 3D: drag turns the camera around the player, the wheel moves it closer / further away
+        if (use3D) {
+            auto d = ui.drag(Ui::hashId("replay.canvas"), view);
+            if (interactive && d.began) viewer_.dragLast = ui.mouse();
+            if (interactive && d.active) {
+                Vec2 m = ui.mouse();
+                viewer_.yaw3d -= (m.x - viewer_.dragLast.x) * 0.32f / std::max(0.5f, ui.scale);
+                viewer_.pitch3d = std::clamp(viewer_.pitch3d + (m.y - viewer_.dragLast.y) * 0.22f / std::max(0.5f, ui.scale), 6.f, 82.f);
+                viewer_.dragLast = m;
+            }
+            if (interactive && ui.in.wheel != 0.f && view.contains(ui.mouse())) {
+                viewer_.dist3d = std::clamp(viewer_.dist3d * std::exp(ui.in.wheel * 0.0025f), 5.f, 260.f);
+                ui.in.wheel = 0.f;
+            }
+        }
         // pan / zoom
-        {
+        if (!use3D) {
             auto d = ui.drag(Ui::hashId("replay.canvas"), view);
             if (interactive && d.began) viewer_.dragLast = ui.mouse();
             if (interactive && d.active) {
@@ -456,6 +475,33 @@ namespace ios {
 
             float rightEdge = canvas.right - S(12.f);
             if (haveTerrain) {
+                // 2D / 3D
+                TextStyle ts3(Font::Semibold, S(13.f), viewer_.mode3d ? pal.accent : pal.secondaryLabel, HAlign::Center, VAlign::Center);
+                float w3 = ui.textWidth(f.str.view3d, ts3) + S(28.f);
+                Rect r3(rightEdge - w3, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                auto c3 = ui.click(Ui::hashId("replay.3d"), r3, interactive);
+                ui.materialPill(r3, r3.getHeight() * 0.5f);
+                if (c3.pressed) ui.rrect(r3, r3.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
+                ui.text(r3, f.str.view3d, ts3);
+                if (c3.clicked) viewer_.mode3d = !viewer_.mode3d;
+                rightEdge = r3.left - S(8.f);
+            }
+            if (use3D) {
+                TextStyle cs3(Font::Semibold, S(13.f), viewer_.chase ? pal.accent : pal.secondaryLabel, HAlign::Center, VAlign::Center);
+                float wc = ui.textWidth(f.str.chase, cs3) + S(28.f);
+                Rect rc3(rightEdge - wc, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                auto cc = ui.click(Ui::hashId("replay.chase"), rc3, interactive);
+                ui.materialPill(rc3, rc3.getHeight() * 0.5f);
+                if (cc.pressed) ui.rrect(rc3, rc3.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
+                ui.text(rc3, f.str.chase, cs3);
+                if (cc.clicked) {
+                    viewer_.chase = !viewer_.chase;
+                    // keep what is on screen: switch between "relative to the player" and an absolute heading
+                    viewer_.yaw3d += viewer_.chase ? -viewer_.tyaw : viewer_.tyaw;
+                }
+                rightEdge = rc3.left - S(8.f);
+            }
+            if (haveTerrain && !use3D) {
                 TextStyle ms(Font::Semibold, S(13.f), viewer_.showTerrain ? pal.accent : pal.secondaryLabel, HAlign::Center,
                              VAlign::Center);
                 float mw = ui.textWidth(f.str.mapToggle, ms) + S(28.f);
@@ -467,7 +513,7 @@ namespace ios {
                 if (mc.clicked) viewer_.showTerrain = !viewer_.showTerrain;
                 rightEdge = mr.left - S(8.f);
             }
-            if (!viewer_.follow && !pathActive) {
+            if (!use3D && !viewer_.follow && !pathActive) {
                 float fw = ui.textWidth(f.str.follow, TextStyle(Font::Semibold, S(13.f), pal.accent)) + S(28.f);
                 Rect fr(rightEdge - fw, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
                 if (ui.button(Ui::hashId("replay.follow"), fr, f.str.follow, ButtonKind::Material, 13.f, interactive)) {

@@ -16,3 +16,5 @@ blur) and every menu page 150 times, waits for the GPU after each frame and prin
 
 The harness also renders the HUD cards (Spotify "Now Playing", the Tab player list) from fake data: `18_nowplaying.png`,
 `19_tablist.png` and two more states.
+
+`out\harness.exe --bench3d` times the software renderer of the replay viewer's 3D page at four picture sizes.

@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "client/screen/ios/IosCards.h"
+#include "client/screen/ios/IosReplay3D.h"
 #include "client/screen/ios/IosShell.h"
 
 #include <d3d11.h>
@@ -193,6 +194,15 @@ struct Fake {
 
 static bool g_recording = false;
 static bool g_replayViewer = false;
+static bool g_replay3d = false;
+static float g_cam3d[3] = { 0.f, 34.f, 28.f }; // yaw offset, pitch down, distance
+
+// surface height of the synthetic world (the same formula the terrain chunks below are built from)
+static float syntheticTop(float wx, float wz) {
+    float h = 66.f + 16.f * std::sin(wx * 0.019f) * std::cos(wz * 0.016f) + 7.f * std::sin(wx * 0.06f + wz * 0.045f) +
+              2.5f * std::sin(wx * 0.23f) * std::sin(wz * 0.21f);
+    return std::max(62.f, std::floor(h));
+}
 
 static std::shared_ptr<ReplayClip> makeClip() {
     auto clip = std::make_shared<ReplayClip>();
@@ -205,7 +215,7 @@ static std::shared_ptr<ReplayClip> makeClip() {
         float a = i * 0.012f;
         fr.px = 120.f * std::cos(a) + 30.f * std::cos(a * 3.f);
         fr.pz = 80.f * std::sin(a) + 20.f * std::sin(a * 2.f);
-        fr.py = 64.f;
+        fr.py = syntheticTop(fr.px, fr.pz) + 1.f; // standing on the surface
         fr.yaw = a * 57.29f + 90.f;
         for (int k = 0; k < 6; ++k) {
             ReplayEntity e;
@@ -214,6 +224,7 @@ static std::shared_ptr<ReplayClip> makeClip() {
             e.name = k < 2 ? (k == 0 ? L"Steve" : L"Alex") : L"";
             e.x = fr.px + 14.f * std::cos(a * 0.5f + k) + k * 5.f;
             e.z = fr.pz + 12.f * std::sin(a * 0.6f + k * 2.f) - k * 4.f;
+            e.y = syntheticTop(e.x, e.z) + 1.f;
             fr.entities.push_back(e);
         }
         clip->frames.push_back(fr);
@@ -276,7 +287,7 @@ static void buildFrame(Frame& f, Env& e, bool hudPreview) {
     f.replay.toggleRecording = [] {};
     f.replay.addMarker = [] {};
     f.replay.remove = [](uint64_t) {};
-    f.version = L"v1.2.0";
+    f.version = L"v1.3.0";
     f.str.appName = L"ma4";
     f.logo = e.logo.Get();
     struct M {
@@ -499,6 +510,7 @@ static void renderScenario(Env& e, const wchar_t* out, bool light, bool bright, 
     if (detail) shell.pushDetail(102);
     if (g_replayViewer) {
         shell.pushReplay(11);
+        if (g_replay3d) shell.viewerSet3D(true, g_cam3d[0], g_cam3d[1], g_cam3d[2]);
     }
     bool didPop = false, didSheet = false;
     for (int i = 0; i < frames; ++i) {
@@ -797,7 +809,43 @@ static void loadLogo(Env& e, const wchar_t* path) {
     if (bmp) bmp.As(&e.logo);
 }
 
+// --bench3d: time of one software render of the replay 3D view
+static void bench3d() {
+    auto clip = makeClip();
+    Terrain3D terrain;
+    LARGE_INTEGER fq, a, b;
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&a);
+    terrain.build(clip->terrain);
+    QueryPerformanceCounter(&b);
+    std::printf("terrain build: %zu chunks, %.2f ms\n", clip->terrain.size(), static_cast<double>(b.QuadPart - a.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart));
+    const int sizes[][2] = { { 480, 270 }, { 640, 360 }, { 720, 405 }, { 960, 540 } };
+    for (auto& sz : sizes) {
+        Image3D img;
+        img.resize(sz[0], sz[1]);
+        Cam3D cam;
+        cam.x = 0.f, cam.z = 0.f, cam.y = 90.f, cam.yaw = 20.f, cam.pitch = -30.f;
+        render3D(terrain, cam, img, 340.f, true); // warm up the thread pool
+        double total = 0.0, worst = 0.0;
+        const int n = 60;
+        for (int i = 0; i < n; ++i) {
+            cam.yaw = 20.f + i * 3.f;
+            QueryPerformanceCounter(&a);
+            render3D(terrain, cam, img, 340.f, true);
+            QueryPerformanceCounter(&b);
+            double ms = static_cast<double>(b.QuadPart - a.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart);
+            total += ms;
+            worst = std::max(worst, ms);
+        }
+        std::printf("render3D %dx%d: avg %.2f ms, worst %.2f ms\n", sz[0], sz[1], total / n, worst);
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc > 1 && std::wstring(argv[1]) == L"--bench3d") {
+        bench3d();
+        return 0;
+    }
     Env e;
     if (argc > 1 && std::wstring(argv[1]) == L"--bench") {
         if (argc > 3) {
@@ -830,6 +878,13 @@ int wmain(int argc, wchar_t** argv) {
     g_replayViewer = true;
     renderScenario(e, p(L"13_replay_viewer.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
     renderScenario(e, p(L"14_replay_viewer_light.png").c_str(), true, true, Section::Replay, false, -1, false, 1500, 900, 0, 120);
+    g_replay3d = true;
+    g_cam3d[0] = 24.f, g_cam3d[1] = 30.f, g_cam3d[2] = 30.f;
+    renderScenario(e, p(L"22_replay3d.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
+    g_cam3d[0] = 160.f, g_cam3d[1] = 52.f, g_cam3d[2] = 90.f;
+    renderScenario(e, p(L"23_replay3d_high.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
+    renderScenario(e, p(L"24_replay3d_light.png").c_str(), true, true, Section::Replay, false, -1, false, 1500, 900, 0, 120);
+    g_replay3d = false;
     g_replayViewer = false;
     g_search = L"c";
     renderScenario(e, p(L"15_search_focus.png").c_str(), false, false, Section::All, false, -1, false, 1500, 900, 0);
