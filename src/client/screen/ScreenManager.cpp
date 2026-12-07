@@ -31,7 +31,10 @@ void ScreenManager::exitCurrentScreen() {
         this->activeScreen->get().resetInputState();
         this->activeScreen->get().setActive(false);
         this->activeScreen = std::nullopt;
-        SDK::ClientInstance::get()->grabCursor();
+        // In a world the menu took the mouse from the game, so give it back. On the home screen (no local player) the
+        // cursor belongs to the game's own menus: grabbing it would hide it and the buttons could not be pressed.
+        auto client = SDK::ClientInstance::get();
+        if (client && client->getLocalPlayer()) client->grabCursor();
     }
 }
 

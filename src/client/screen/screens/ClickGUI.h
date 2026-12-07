@@ -28,6 +28,8 @@ public:
     std::string getName() override { return "ClickGUI"; }
 
     void jumpToModule(std::string const& name);
+    /// Opens the menu on the Replay page (used by the home screen button).
+    void openReplaySection();
     void requestModuleListRebuild() { shouldRebuildMarket = true; }
     void refreshLocalization() {}
 
@@ -94,4 +96,5 @@ private:
     bool shellVisible = false;
     float pendingWheel = 0.f;
     std::optional<std::string> pendingJump;
+    std::optional<ios::Section> pendingSection;
 };

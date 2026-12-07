@@ -148,7 +148,7 @@ namespace {
             { 0, { "language", "menuKey", "ejectKey" } },
             { 1, { "accentColor", "appearance", "uiScale", "menuBlurEnabled", "menuIntensity", "secondaryFont",
                    "mcRendererFont", "textShadow", "rgbSpeed" } },
-            { 2, { "snapLines", "centerCursor" } },
+            { 2, { "snapLines", "centerCursor", "homeReplayButton" } },
             { 3, { "useDX11", "forceDisableVSync", "minecraftRenderer", "minViewBob" } },
         };
         for (auto const& [idx, names] : table) {
@@ -174,6 +174,12 @@ ClickGUI::ClickGUI() {
 
 void ClickGUI::jumpToModule(std::string const& name) {
     pendingJump = name;
+}
+
+void ClickGUI::openReplaySection() {
+    playClickSound();
+    pendingSection = ios::Section::Replay;
+    Ma4::getScreenManager().showScreen<ClickGUI>();
 }
 
 ios::Strings ClickGUI::makeStrings() {
@@ -634,6 +640,10 @@ void ClickGUI::renderFrame() {
             if (mod->name() == *pendingJump) shell.jumpToModule(ios::Ui::idOf(mod.get()));
         });
         pendingJump.reset();
+    }
+    if (pendingSection) {
+        shell.selectSection(*pendingSection);
+        pendingSection.reset();
     }
 
     shellVisible = shell.frame(ui, screen, f, isActive());

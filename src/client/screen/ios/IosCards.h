@@ -63,4 +63,16 @@ namespace ios {
     /// the width of the screen it is scaled down. `popId` names the spring of the pop-in animation, `restart` starts it.
     void drawTabList(Ui& ui, TabData const& d, uint64_t popId, bool restart);
 
+    // ------------------------------------------------------------------------------------------ Home screen button
+    /// The "Replay" button drawn over Minecraft's home screen (see client/misc/HomeReplayButton).
+    struct HomeButtonData {
+        std::wstring label = L"Replay";
+        int count = 0;  // saved recordings: a badge is drawn when > 0
+        int anchor = 1; // 1 top centre, 2 top left, 3 top right, 4 bottom centre, 5 bottom left, 6 bottom right
+    };
+
+    /// Draws the floating glass capsule inside `screen` (device pixels) and returns true when it was clicked. `outRect`
+    /// receives the area it covers (the host swallows the mouse presses that land on it). `id` names the control.
+    bool drawHomeReplayButton(Ui& ui, Rect const& screen, HomeButtonData const& d, uint64_t id, Rect* outRect);
+
 } // namespace ios

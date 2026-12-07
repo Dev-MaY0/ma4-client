@@ -3,6 +3,28 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.7.0] - 2026-12-07
+
+### Added
+- **A "Replay" button on Minecraft's home screen.** A Liquid Glass capsule (play disc, "Replay" label, a badge with the number
+  of saved recordings) is drawn over the title screen. Pressing it opens the ma4 menu directly on the **Replay** page: pick a
+  recording, press **Open in Minecraft** and the replay world is written, all without entering a world first (the menu
+  could only be opened in a world before, because the menu key is ignored while the cursor is free).
+- New client setting **Replay button on the home screen** (Settings > the behaviour group): hidden / top centre (default) /
+  top left / top right / bottom centre / bottom left / bottom right.
+- `client/misc/HomeReplayButton.*` (game side: the screen detection, the cursor and the swallowed mouse press) and
+  `ios::drawHomeReplayButton` in `IosCards.*` (game independent drawing). Harness scenes 30-33 render it over a made-up title
+  screen, scene 32 presses and releases it and prints whether the click registered.
+
+### Changed
+- Closing the menu on the home screen no longer grabs the mouse (that is only done in a world), so the game's own menu stays
+  clickable afterwards.
+
+### Not verified in the game
+- The home screen is recognised by the root control name `start_screen` of the game's ScreenView. That name could not be
+  checked without the game: every screen name the game draws is written once to `%LOCALAPPDATA%\ma4\Logs\latest.log`
+  ("HomeReplayButton: screen drawn: ..."), so if the button does not show up the log tells which name the title screen has.
+
 ## [1.6.1] - 2026-12-07
 
 ### Added

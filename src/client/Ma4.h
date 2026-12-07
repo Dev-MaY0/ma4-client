@@ -69,7 +69,7 @@ public:
     Ma4() = default;
     ~Ma4() = default;
 
-    static constexpr std::string_view version = "v1.6.1";
+    static constexpr std::string_view version = "v1.7.0";
     static constexpr std::array<std::string_view, 1> supportedMinecraftVersions = {
         "1.26.6x",
     };
@@ -145,6 +145,9 @@ public:
 
     /// iOS style appearance (0 = Dark, 1 = Light)
     [[nodiscard]] bool isLightAppearance() { return appearanceData.getSelectedKey() == 1; }
+    /// Where the "Replay" button sits on Minecraft's home screen: 0 hidden, 1 top centre, 2 top left, 3 top right,
+    /// 4 bottom centre, 5 bottom left, 6 bottom right.
+    [[nodiscard]] int getHomeReplayAnchor() { return homeReplayData.getSelectedKey(); }
 
     [[nodiscard]] float getUiScale() { return std::clamp(std::get<FloatValue>(uiScale).value, 0.6f, 1.6f); }
 
@@ -209,6 +212,7 @@ private:
 
     EnumData mcRendFont;
     EnumData appearanceData;
+    EnumData homeReplayData;
     EnumData clientLanguage;
 
     std::vector<TextBox*> textBoxes;

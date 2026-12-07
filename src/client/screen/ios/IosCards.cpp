@@ -365,4 +365,89 @@ namespace ios {
         ui.popScale();
     }
 
+    // ================================================================================================ home screen button
+    bool drawHomeReplayButton(Ui& ui, Rect const& screen, HomeButtonData const& d, uint64_t id, Rect* outRect) {
+        auto P = [&](float v) { return ui.S(v); };
+
+        TextStyle ts(Font::Semibold, P(18.f), ui.pal.label, HAlign::Leading, VAlign::Center);
+        ts.ellipsis = false;
+        const float textW = ui.textWidth(d.label, ts) + P(2.f);
+
+        std::wstring badge = d.count > 0 ? std::to_wstring(std::min(d.count, 99)) : std::wstring();
+        TextStyle bs(Font::Bold, P(13.f), Col(1.f, 1.f, 1.f, 1.f), HAlign::Center, VAlign::Center);
+        bs.ellipsis = false;
+        const float badgeH = P(22.f);
+        const float badgeW = badge.empty() ? 0.f : std::max(badgeH, ui.textWidth(badge, bs) + P(12.f));
+
+        const float h = P(50.f);
+        const float iconD = P(32.f);
+        const float padL = P(9.f);
+        const float padR = P(18.f);
+        float w = padL + iconD + P(9.f) + textW + padR;
+        if (!badge.empty()) w += P(8.f) + badgeW - P(4.f);
+        w = std::round(w);
+
+        const float margin = P(18.f);
+        float x = screen.left + margin, y = screen.top + margin;
+        switch (d.anchor) {
+        case 2: // top left
+            break;
+        case 3: // top right
+            x = screen.right - margin - w;
+            break;
+        case 4: // bottom centre
+            x = (screen.left + screen.right - w) * 0.5f;
+            y = screen.bottom - margin - h;
+            break;
+        case 5: // bottom left
+            y = screen.bottom - margin - h;
+            break;
+        case 6: // bottom right
+            x = screen.right - margin - w;
+            y = screen.bottom - margin - h;
+            break;
+        default: // 1: top centre
+            x = (screen.left + screen.right - w) * 0.5f;
+            break;
+        }
+        x = std::round(x);
+        y = std::round(y);
+        Rect r(x, y, x + w, y + h);
+        if (outRect) *outRect = r;
+
+        auto cr = ui.click(id, r, true);
+        const float pr = ui.pressSpring(id ^ 0x6B55ull, cr.pressed);
+        const float hov = ui.anim(id ^ 0x6B66ull, cr.hovered ? 1.f : 0.f, 0.08f);
+        const float s = std::clamp(1.f + 0.06f * pr + 0.02f * hov, 0.92f, 1.14f);
+
+        ui.pushScale(r, s);
+        {
+            GlassStyle gs;
+            gs.press = clamp01(pr);
+            gs.lift = hov;
+            gs.shadow = 1.25f;
+            ui.glass(r, h * 0.5f, gs);
+        }
+
+        // accent coloured play disc
+        Rect disc(r.left + padL, r.centerY() - iconD * 0.5f, r.left + padL + iconD, r.centerY() + iconD * 0.5f);
+        ui.circle({ disc.centerX(), disc.centerY() }, iconD * 0.5f, ui.pal.accent);
+        const float gsz = iconD * 0.46f;
+        ui.glyph(Glyph::Play, Rect(disc.centerX() - gsz * 0.5f + P(0.8f), disc.centerY() - gsz * 0.5f,
+                                   disc.centerX() + gsz * 0.5f + P(0.8f), disc.centerY() + gsz * 0.5f),
+                 Col(1.f, 1.f, 1.f, 1.f), 1.f);
+
+        const float tx = disc.right + P(9.f);
+        ui.text(Rect(tx, r.top, tx + textW, r.bottom), d.label, ts);
+
+        if (!badge.empty()) {
+            const float bx = tx + textW + P(4.f);
+            Rect br(bx, r.centerY() - badgeH * 0.5f, bx + badgeW, r.centerY() + badgeH * 0.5f);
+            ui.rrect(br, badgeH * 0.5f, ui.pal.accent);
+            ui.text(br, badge, bs);
+        }
+        ui.popScale();
+        return cr.clicked;
+    }
+
 } // namespace ios

@@ -6,6 +6,7 @@
 
 #include "client/manager/StaticManager.h"
 #include "client/event/Listener.h"
+#include "client/misc/HomeReplayButton.h"
 #include "client/event/events/UpdateEvent.h"
 #include "Screen.h"
 
@@ -77,4 +78,5 @@ private:
     void activateScreen(Screen& screen, bool ignoreAnims = false);
     std::optional<std::reference_wrapper<Screen>> activeScreen;
     std::atomic_bool shuttingDown = false;
+    HomeReplayButton homeReplayButton; // the "Replay" button on Minecraft's home screen
 };

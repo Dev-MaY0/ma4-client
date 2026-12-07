@@ -333,7 +333,7 @@ static void buildFrame(Frame& f, Env& e, bool hudPreview) {
     f.replay.remove = [](uint64_t) {};
     f.replay.openInMinecraft = [](std::shared_ptr<ios::ReplayClip>) {};
     f.replay.openStatus = L"World created. Restart Minecraft once, then open \"Ma4 Replay\" in Singleplayer.";
-    f.version = L"v1.6.1";
+    f.version = L"v1.7.0";
     f.str.appName = L"ma4";
     f.logo = e.logo.Get();
     struct M {
@@ -728,6 +728,74 @@ static ComPtr<ID2D1BitmapBrush1> pixelBrush(Env& e, std::vector<uint32_t> const&
     return brush;
 }
 
+// The "Replay" button over Minecraft's home screen: a made-up title screen (menu buttons + logo text) with the button at
+// one of the six anchors. mode 0 = idle, 1 = hovered, 2 = a complete click (press + release): the result is printed.
+static void renderHome(Env& e, const wchar_t* out, int anchor, int count, int mode, bool light = false) {
+    Ui& ui = Ui::get();
+    ui.releaseDeviceResources();
+    Gfx g;
+    g.ctx = e.ctx.Get();
+    g.brush = e.brush.Get();
+    g.dwrite = e.dwrite.Get();
+    ComPtr<ID2D1Factory> fac;
+    e.ctx->GetFactory(fac.GetAddressOf());
+    g.d2d = fac.Get();
+    for (int i = 0; i < 5; ++i) g.fonts[i] = e.fonts[i].Get();
+    Palette pal = Palette::make(light ? Appearance::Light : Appearance::Dark, Col(10.f / 255.f, 132.f / 255.f, 1.f, 1.f));
+
+    const Rect screen(0, 0, static_cast<float>(e.w), static_cast<float>(e.h));
+    const float scale = Shell::computeScale(screen);
+    Rect btn;
+    bool everClicked = false;
+    const int frames = 80;
+    for (int i = 0; i < frames; ++i) {
+        e.ctx->BeginDraw();
+        e.ctx->SetTransform(D2D1::Matrix3x2F::Identity());
+        drawScene(e, true, false);
+
+        Input in;
+        in.dt = 1.f / 60.f;
+        in.mouse = Vec2(-10000.f, -10000.f);
+        if (mode >= 1 && i >= 20) in.mouse = Vec2(btn.centerX(), btn.centerY());
+        if (mode == 2) {
+            in.down = i >= 50 && i < 62;
+            in.pressed = i == 50;
+        }
+        ui.beginFrame(g, in, pal, scale, false);
+
+        // made-up title screen: logo text and a column of stone-coloured menu buttons on the left
+        {
+            const float cx = screen.getWidth() * 0.12f;
+            const float bw = screen.getWidth() * 0.24f;
+            const float bh = screen.getHeight() * 0.075f;
+            const wchar_t* labels[] = { L"Play", L"Settings", L"Marketplace", L"Store" };
+            for (int k = 0; k < 4; ++k) {
+                const float ty = screen.getHeight() * 0.40f + static_cast<float>(k) * bh * 1.3f;
+                Rect r(cx, ty, cx + bw, ty + bh);
+                ui.fillRect(r, Col(0.33f, 0.33f, 0.35f, 0.94f));
+                ui.rrectStroke(r, 2.f, Col(0.08f, 0.08f, 0.08f, 1.f), 3.f);
+                ui.text(r, labels[k], TextStyle(Font::Semibold, ui.S(20.f), Col(1.f, 1.f, 1.f, 1.f), HAlign::Center, VAlign::Center));
+            }
+            ui.text(Rect(cx, screen.getHeight() * 0.16f, cx + bw * 2.f, screen.getHeight() * 0.32f), L"MINECRAFT",
+                    TextStyle(Font::Bold, ui.S(64.f), Col(0.92f, 0.92f, 0.92f, 1.f), HAlign::Leading, VAlign::Center));
+        }
+
+        HomeButtonData d;
+        d.label = L"Replay";
+        d.count = count;
+        d.anchor = anchor;
+        if (drawHomeReplayButton(ui, screen, d, Ui::hashId("harness.home"), &btn)) everClicked = true;
+        ui.endFrame();
+        HRESULT hr = e.ctx->EndDraw();
+        if (FAILED(hr)) {
+            std::printf("EndDraw failed 0x%08lx at frame %d\n", static_cast<unsigned long>(hr), i);
+            break;
+        }
+    }
+    if (mode == 2) std::printf("home button click (press + release) %s\n", everClicked ? "registered" : "NOT registered");
+    writePng(e, out);
+}
+
 static void renderCards(Env& e, const wchar_t* out, bool tab, float posSeconds, bool paused = false, bool noArt = false, bool lyricsLoading = false) {
     Ui& ui = Ui::get();
     ui.releaseDeviceResources();
@@ -969,5 +1037,9 @@ int wmain(int argc, wchar_t** argv) {
     renderCards(e, p(L"19_tablist.png").c_str(), true, 0.f);
     renderCards(e, p(L"20_nowplaying_paused_noart.png").c_str(), false, 130.f, true, true);
     renderCards(e, p(L"21_nowplaying_loading.png").c_str(), false, 12.f, false, false, true);
+    renderHome(e, p(L"30_home_button.png").c_str(), 1, 3, 0);
+    renderHome(e, p(L"31_home_button_hover.png").c_str(), 1, 3, 1);
+    renderHome(e, p(L"32_home_button_click.png").c_str(), 6, 12, 2);
+    renderHome(e, p(L"33_home_button_light.png").c_str(), 2, 0, 0, true);
     return 0;
 }

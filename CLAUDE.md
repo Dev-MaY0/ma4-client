@@ -67,6 +67,11 @@ CMake caches absolute paths: if this folder is moved / renamed, delete `out/` fi
   folders that existed at start). Game independent; `tools/ui-harness/worldexport.exe` writes one from a synthetic clip.
   `ClickGUI::startReplayOpen` runs it on a worker thread. Playback controls: `/scriptevent ma4:pause|play|toggle|restart|
   seek <s>|skip <s>|speed <x>`.
+- `src/client/misc/HomeReplayButton.*` - the "Replay" button over Minecraft's home screen (member of `ScreenManager`): the
+  RenderLayerEvent names the screens drawn this frame (`start_screen` = home, logged once per name), the RenderOverlayEvent
+  draws `ios::drawHomeReplayButton` (IosCards.cpp), a left press on it is swallowed in the ClickEvent and opens
+  `ClickGUI::openReplaySection()`. The cursor comes from Win32 (GetCursorPos + ScreenToClient), not from SDK offsets.
+  `ScreenManager::exitCurrentScreen` only grabs the cursor when a local player exists (never on the home screen).
 - `src/client/screen/ios/IosCards.*` - game independent cards for HUD modules (Spotify "Now Playing", Tab player list).
   They take plain data so the harness renders them; the modules (`modules/hud/SpotifyHUD.*`, `TabList.*`) only gather the
   data. `client/misc/NowPlaying.*` (Windows media controls via C++/WinRT, thread) and `client/misc/Lyrics.*` (LRCLIB,

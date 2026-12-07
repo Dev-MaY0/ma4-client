@@ -728,6 +728,23 @@ void Ma4::initSettings() {
     }
 
     {
+        auto set = std::make_shared<Setting>("homeReplayButton",
+                                             LocalizeString::get("client.settings.homeReplayButton.name"),
+                                             LocalizeString::get("client.settings.homeReplayButton.desc"));
+        set->enumData = &this->homeReplayData;
+        set->value = set->enumData->getValue();
+        set->enumData->addEntry({ 0, LocalizeString::get("client.settings.homeReplayButton.off.name") });
+        set->enumData->addEntry({ 1, LocalizeString::get("client.settings.homeReplayButton.topCenter.name") });
+        set->enumData->addEntry({ 2, LocalizeString::get("client.settings.homeReplayButton.topLeft.name") });
+        set->enumData->addEntry({ 3, LocalizeString::get("client.settings.homeReplayButton.topRight.name") });
+        set->enumData->addEntry({ 4, LocalizeString::get("client.settings.homeReplayButton.bottomCenter.name") });
+        set->enumData->addEntry({ 5, LocalizeString::get("client.settings.homeReplayButton.bottomLeft.name") });
+        set->enumData->addEntry({ 6, LocalizeString::get("client.settings.homeReplayButton.bottomRight.name") });
+        *set->value = EnumValue(1); // on by default, top centre
+        this->getSettings().addSetting(set);
+    }
+
+    {
         auto set = std::make_shared<Setting>("uiScale", LocalizeString::get("client.settings.uiScale.name"),
                                              LocalizeString::get("client.settings.uiScale.desc"));
         set->value = &this->uiScale;
