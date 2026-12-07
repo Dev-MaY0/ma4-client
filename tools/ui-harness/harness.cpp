@@ -332,8 +332,9 @@ static void buildFrame(Frame& f, Env& e, bool hudPreview) {
     f.replay.addMarker = [] {};
     f.replay.remove = [](uint64_t) {};
     f.replay.openInMinecraft = [](std::shared_ptr<ios::ReplayClip>) {};
-    f.replay.openStatus = L"World created. Restart Minecraft once, then open \"Ma4 Replay\" in Singleplayer.";
-    f.version = L"v1.7.0";
+    f.replay.playInMinecraft = [](std::shared_ptr<ios::ReplayClip>) {};
+    f.replay.openStatus = L"Restarting Minecraft into the replay. This takes about half a minute.";
+    f.version = L"v1.8.0";
     f.str.appName = L"ma4";
     f.logo = e.logo.Get();
     struct M {

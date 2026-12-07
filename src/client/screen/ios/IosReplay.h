@@ -107,6 +107,8 @@ namespace ios {
         std::function<std::shared_ptr<ReplayClip>(uint64_t)> load;
         /// Writes the recording as a real Minecraft world (replayexport) on a worker thread; `openStatus` reports progress.
         std::function<void(std::shared_ptr<ReplayClip>)> openInMinecraft;
+        /// "Play now": the same, then asks Ma4 Launcher to restart Minecraft straight into the world (also `openStatus`).
+        std::function<void(std::shared_ptr<ReplayClip>)> playInMinecraft;
         bool openBusy = false;
         std::wstring openStatus; // empty when there is nothing to say
         bool openFailed = false;

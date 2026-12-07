@@ -727,7 +727,10 @@ namespace ios {
             Rect del(panel.right - padX - dw, by - S(16.f), panel.right - padX, by + S(16.f));
             float ow = ui.textWidth(f.str.openInMinecraft, TextStyle(Font::Semibold, S(15.f), pal.accent)) + S(30.f);
             Rect opn(del.left - S(12.f) - ow, by - S(16.f), del.left - S(12.f), by + S(16.f));
-            const float leftLimit = f.replay.openInMinecraft ? opn.left - S(14.f) : del.left - S(14.f);
+            float pw = ui.textWidth(f.str.playNow, TextStyle(Font::Semibold, S(15.f), Col(1.f, 1.f, 1.f, 1.f))) + S(30.f);
+            Rect ply(opn.left - S(12.f) - pw, by - S(16.f), opn.left - S(12.f), by + S(16.f));
+            float leftLimit = f.replay.openInMinecraft ? opn.left - S(14.f) : del.left - S(14.f);
+            if (f.replay.openInMinecraft && f.replay.playInMinecraft) leftLimit = ply.left - S(14.f);
             bool canPath = viewer_.keys.size() >= 2;
             ui.text(Rect(panel.left + padX, by - S(14.f), panel.left + padX + S(130.f), by + S(14.f)), f.str.cameraPath,
                     TextStyle(Font::Regular, S(15.f), canPath ? pal.label : pal.tertiaryLabel, HAlign::Leading,
@@ -767,6 +770,11 @@ namespace ios {
                 if (ui.button(Ui::hashId("replay.openmc"), opn, f.str.openInMinecraft, ButtonKind::Tinted, 15.f,
                               interactive && !f.replay.openBusy)) {
                     f.replay.openInMinecraft(viewer_.clip);
+                }
+                if (f.replay.playInMinecraft &&
+                    ui.button(Ui::hashId("replay.playnow"), ply, f.str.playNow, ButtonKind::Filled, 15.f,
+                              interactive && !f.replay.openBusy)) {
+                    f.replay.playInMinecraft(viewer_.clip);
                 }
                 if (!f.replay.openStatus.empty()) {
                     Rect st(panel.right - padX - S(460.f), by - S(42.f), panel.right - padX, by - S(22.f));

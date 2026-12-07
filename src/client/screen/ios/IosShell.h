@@ -153,6 +153,7 @@ namespace ios {
         std::wstring markersCount = L"%d markers";
         std::wstring deleteReplay = L"Delete Recording";
         std::wstring openInMinecraft = L"Open in Minecraft";
+        std::wstring playNow = L"Play now";
         std::wstring follow = L"Follow";
         std::wstring addKeyframe = L"Add Keyframe";
         std::wstring clearKeyframes = L"Clear";

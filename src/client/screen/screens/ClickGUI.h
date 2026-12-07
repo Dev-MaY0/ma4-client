@@ -64,7 +64,8 @@ private:
     void fillModules(ios::Frame& f);
     void fillClientSettings(ios::Frame& f);
     void fillReplay(ios::Frame& f);
-    void startReplayOpen(std::shared_ptr<ios::ReplayClip> clip);
+    /// joinAfter ("Play now"): once the world is written, ask Ma4 Launcher to restart Minecraft straight into it.
+    void startReplayOpen(std::shared_ptr<ios::ReplayClip> clip, bool joinAfter = false);
     bool fillDetail(uint64_t id, ios::ModuleDetail& out);
 
     /// "Open in Minecraft": the world is written on a worker thread (a long clip is several MB of chunk data).

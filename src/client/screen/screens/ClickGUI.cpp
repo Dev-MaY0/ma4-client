@@ -20,12 +20,16 @@
 #include "util/Logger.h"
 #include "client/misc/ReplayStore.h"
 #include "client/misc/ReplayWorldExport.h"
+#include "client/misc/OpenWorldRequest.h"
 
 #include "../ScreenManager.h"
+
+#include <shellapi.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 
 #ifdef min
 #undef min
@@ -40,6 +44,51 @@ namespace {
             pos += to.size();
         }
         return text;
+    }
+
+    /// "Play now": asks Ma4 Launcher (an ordinary process outside the game's sandbox) to restart Minecraft straight into the
+    /// world and load the client again. Writes the request, waits for the acknowledgement (a closed launcher is woken through
+    /// its ma4launcher: link) and returns the status text. False when nobody answered; nothing destructive happens before the
+    /// launcher has acknowledged, and an unanswered request is withdrawn so it cannot fire later.
+    bool requestGameRestart(std::function<void(std::wstring const&)> const& progress, std::wstring const& folder,
+                            std::wstring& status) {
+        ma4req::Request rq;
+        rq.folder = folder;
+        rq.dll = ma4req::thisModulePath();
+        progress(LocalizeString::get("client.ui.replay.playWaiting"));
+        if (!ma4req::writeRequest(rq)) {
+            Logger::Warn("Play now: could not write the launcher request");
+            status = LocalizeString::get("client.ui.replay.playNoWrite");
+            return false;
+        }
+        auto waitAck = [&](int ms) {
+            for (int i = 0; i < ms / 100; ++i) {
+                if (ma4req::isAcknowledged(rq.id)) return true;
+                Sleep(100);
+            }
+            return ma4req::isAcknowledged(rq.id);
+        };
+        bool acked = waitAck(2500);
+        if (!acked) {
+            HKEY key = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\ma4launcher", 0, KEY_READ, &key) == ERROR_SUCCESS) {
+                RegCloseKey(key);
+                Logger::Info("Play now: nobody answered, starting the launcher through ma4launcher:");
+                ShellExecuteW(nullptr, L"open", L"ma4launcher://open", nullptr, nullptr, SW_HIDE);
+            } else {
+                Logger::Info("Play now: nobody answered and the ma4launcher: link is not registered");
+            }
+            acked = waitAck(7000);
+        }
+        if (!acked) {
+            ma4req::cancelRequest();
+            Logger::Warn("Play now: the launcher did not answer");
+            status = LocalizeString::get("client.ui.replay.playNoLauncher");
+            return false;
+        }
+        Logger::Info("Play now: the launcher took the request, the game is restarted");
+        status = LocalizeString::get("client.ui.replay.playRestarting");
+        return true;
     }
 
     ios::Col toCol(StoredColor const& c) {
@@ -218,6 +267,7 @@ ios::Strings ClickGUI::makeStrings() {
     s.markersCount = replaceAll(LocalizeString::get("client.ui.replay.markers"), L"{}", L"%d");
     s.deleteReplay = LocalizeString::get("client.ui.replay.delete");
     s.openInMinecraft = LocalizeString::get("client.ui.replay.openInMinecraft");
+    s.playNow = LocalizeString::get("client.ui.replay.playNow");
     s.follow = LocalizeString::get("client.ui.replay.follow");
     s.addKeyframe = LocalizeString::get("client.ui.replay.addKeyframe");
     s.clearKeyframes = LocalizeString::get("client.ui.replay.clearKeyframes");
@@ -366,6 +416,9 @@ void ClickGUI::fillReplay(ios::Frame& f) {
     f.replay.openInMinecraft = [this](std::shared_ptr<ios::ReplayClip> clip) {
         startReplayOpen(std::move(clip));
     };
+    f.replay.playInMinecraft = [this](std::shared_ptr<ios::ReplayClip> clip) {
+        startReplayOpen(std::move(clip), true);
+    };
     f.replay.openBusy = replayOpen->busy.load();
     {
         std::lock_guard<std::mutex> lock(replayOpen->m);
@@ -374,7 +427,7 @@ void ClickGUI::fillReplay(ios::Frame& f) {
     }
 }
 
-void ClickGUI::startReplayOpen(std::shared_ptr<ios::ReplayClip> clip) {
+void ClickGUI::startReplayOpen(std::shared_ptr<ios::ReplayClip> clip, bool joinAfter) {
     auto state = replayOpen;
     if (!clip || state->busy.load()) return;
     if (replayOpenThread.joinable()) replayOpenThread.join(); // the previous job has finished (busy is false)
@@ -385,7 +438,7 @@ void ClickGUI::startReplayOpen(std::shared_ptr<ios::ReplayClip> clip) {
         state->status = LocalizeString::get("client.ui.replay.openBusy");
         state->failed = false;
     }
-    replayOpenThread = std::thread([state, clip]() {
+    replayOpenThread = std::thread([state, clip, joinAfter]() {
         std::wstring status;
         bool failed = false;
         try {
@@ -404,6 +457,14 @@ void ClickGUI::startReplayOpen(std::shared_ptr<ios::ReplayClip> clip) {
                     status = replaceAll(LocalizeString::get("client.ui.replay.openFailed"), L"{}",
                                         std::wstring(res.error.begin(), res.error.end()));
                     failed = true;
+                } else if (joinAfter) {
+                    state->createdThisSession = true; // the game is restarted anyway
+                    failed = !requestGameRestart(
+                        [state](std::wstring const& text) {
+                            std::lock_guard<std::mutex> lock(state->m);
+                            state->status = text;
+                        },
+                        opt.folderName, status);
                 } else if (existed && !state->createdThisSession) {
                     status = LocalizeString::get("client.ui.replay.openDone");
                 } else {

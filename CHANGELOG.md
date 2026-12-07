@@ -3,6 +3,39 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.8.0] - 2026-12-07
+
+### Added
+- **"Play now" in the replay viewer: one press and you are inside the replay.** Next to **Open in Minecraft** the viewer has a
+  new filled button. It writes the replay world and then has Ma4 Launcher close Minecraft, start it again straight into the
+  world and load the client again, so the replay plays without opening Singleplayer by hand. A restart is unavoidable: the
+  `minecraft://?load=<world>` link only opens a local world on a cold start (with the game running every link is ignored,
+  checked with the real game), so expect about half a minute.
+- **Ma4 Launcher can restart the game into a world** (`launcher/OpenWorld.*`): `Ma4Launcher.exe --open-world <folder>
+  [--no-inject] [--dll <path>]` closes the game (WM_CLOSE, never killed), opens the link, waits for the renderer and loads
+  `ma4.dll`. Everything it does is logged to `%LOCALAPPDATA%\ma4\Launcher\open-world.log`.
+- **Request / acknowledge protocol between the game and the launcher** (`client/misc/OpenWorldRequest.h`, header only): the
+  DLL writes `%LOCALAPPDATA%\ma4\Launcher\open-world.request` (temp file + rename), the launcher takes it by renaming it (so
+  two launchers never both run it), answers with `open-world.ack` and only then closes the game. Nothing destructive happens
+  before the acknowledgement; an unanswered request is withdrawn after ~9 s, and a request older than 60 s is ignored.
+- **`Ma4Launcher.exe --serve`**: a windowless helper that answers those requests while the game runs and ends by itself 20 s
+  after the game is gone. It is started by the new `ma4launcher:` link (registered for the current user whenever the launcher
+  runs; the game opens it when no launcher answers) and by the launcher itself when "close after launch" closes its window,
+  so "Play now" also works after the launcher window is gone.
+
+### Changed
+- The launcher's Play button and the request poller share one "busy" guard, so a request can never start while a launch runs.
+
+### Verified / not verified
+- Verified with the real Minecraft (without the DLL): `--open-world V_bp --no-inject` closed the running game in ~5 s,
+  restarted it and it landed in the world with the replay script playing; the same through a hand-written request file and
+  `--serve` (ack written, request consumed, a 2-minute-old request ignored); `ma4launcher://open` starts `--serve`.
+- **Not verified in the game** (needs the DLL injected): the DLL writing the request and seeing the ack, the game process being
+  allowed to open the `ma4launcher:` link from its sandbox (if not, keep Ma4 Launcher open or let it close itself after launch
+  so its helper stays), and loading the DLL while the game is already loading a world. If the world is opened while the game
+  is inside the `Ma4Replay` world itself, the restart would overwrite what the game saves on exit: press the button from the
+  home screen or another world.
+
 ## [1.7.0] - 2026-12-07
 
 ### Added

@@ -41,7 +41,11 @@ CMake caches absolute paths: if this folder is moved / renamed, delete `out/` fi
   **outside `src/`** (everything in `src/` is compiled into the DLL). It compiles `IosUi.cpp` + `IosGlass.cpp` for its
   controls, reads the version from `src/client/Ma4.h` (CMake), and its resources (icon, logo) are compiled by a custom
   `rc.exe` command because the MSYS2 CMake has no `cmcldeps` for Ninja + RC. `Ma4Launcher.exe --render out.png` draws
-  a frame without a window (use it to check the launcher visually).
+  a frame without a window (use it to check the launcher visually). `launcher/OpenWorld.*` restarts the game straight into
+  a world (`--open-world <folder> [--no-inject]`, `--serve` = windowless helper, `ma4launcher:` protocol registered in HKCU);
+  it is driven by the replay viewer's "Play now" through `src/client/misc/OpenWorldRequest.h` (header-only request / ack
+  files in `%LOCALAPPDATA%\ma4\Launcher`, shared by DLL and launcher). The `minecraft://?load=<folder>` link only works on
+  a cold start (ignored while the game runs), which is why the game has to be closed and started again.
 - `src/client/screen/ios/IosReplay3D.*`, `IosShellReplay3D.cpp` - the replay viewer's 3D page: a software height-field renderer
   (voxel-space rays, parallel columns) over the recorded terrain chunks + projection of the path / players on top. Game
   independent; `harness --bench3d` times it, scenes 22-24 show it.

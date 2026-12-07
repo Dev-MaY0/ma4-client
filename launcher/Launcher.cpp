@@ -6,6 +6,10 @@
 //   Ma4Launcher.exe --render out.png [W H] [--sheet] [--state idle|running|ready|error|busy] [--wallpaper file]
 //                                            draws one frame to a PNG (screenshots / no window)
 //   Ma4Launcher.exe --inject <pid> <dll>     loads a DLL into a process (what the Play button does last)
+//   Ma4Launcher.exe --open-world <folder> [--no-inject] [--dll <path>]
+//                                            closes Minecraft, starts it straight into a world, loads the DLL
+//   Ma4Launcher.exe --serve [link]           no window: answers the replay's "Play now" request while the game runs
+//                                            (also what the ma4launcher: link starts; ends by itself after the game)
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -39,6 +43,7 @@
 #include "Injector.h"
 #include "LauncherResource.h"
 #include "LauncherSettings.h"
+#include "OpenWorld.h"
 #include "Wallpaper.h"
 #include "client/screen/ios/IosUi.h"
 
@@ -354,7 +359,16 @@ namespace {
                             requestFrame();
                         }
                     }
-                    for (int i = 0; i < 15 && !quitPoll.load(); ++i) Sleep(100);
+                    for (int i = 0; i < 15 && !quitPoll.load(); ++i) {
+                        if (i % 3 == 0 && !shared.running.load()) {
+                            ma4req::Request req;
+                            if (ma4req::takeRequest(req)) {
+                                ma4req::writeAck(req.id);
+                                openWorld(req);
+                            }
+                        }
+                        Sleep(100);
+                    }
                 }
             });
         }
@@ -374,9 +388,8 @@ namespace {
 
         // ------------------------------------------------------------------------------------------ launching
         void play() {
-            if (shared.running.load()) return;
+            if (shared.running.exchange(true)) return; // the poller thread may start a world request at the same moment
             if (worker.joinable()) worker.join();
-            shared.running = true;
             shared.cancel = false;
             shared.err = static_cast<int>(Err::None);
             shared.phase = static_cast<int>(Phase::Launching);
@@ -438,7 +451,51 @@ namespace {
                 shared.phase = static_cast<int>(Phase::Done);
                 shared.running = false;
                 requestFrame();
-                if (closeWhenDone && hwnd) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                if (closeWhenDone && hwnd) {
+                    // the replay's "Play now" button needs somebody outside the game: keep a windowless helper that ends with the game
+                    openworld::spawnBackgroundServer();
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+            });
+        }
+
+        // The replay's "Play now" request: restart the game straight into the world (progress shows like a normal launch).
+        // Called from the poller thread, which has already taken the request and written the ack.
+        void openWorld(ma4req::Request const& req) {
+            if (shared.running.exchange(true)) {
+                openworld::log(L"request ignored: the launcher is busy");
+                return;
+            }
+            if (worker.joinable()) worker.join();
+            shared.cancel = false;
+            shared.err = static_cast<int>(Err::None);
+            shared.phase = static_cast<int>(Phase::Launching);
+            shared.injected = false;
+            requestFrame();
+            const std::wstring configured = settings.dllPath;
+            worker = std::thread([this, req, configured] {
+                std::wstring error;
+                const bool ok = openworld::run(
+                    req, configured, &shared.cancel,
+                    [this](openworld::Step s) {
+                        shared.phase = static_cast<int>(s == openworld::Step::Waiting ? Phase::Waiting
+                                                        : s == openworld::Step::Injecting ? Phase::Injecting
+                                                        : s == openworld::Step::Done ? Phase::Done
+                                                                                      : Phase::Launching);
+                        requestFrame();
+                    },
+                    error);
+                if (ok) {
+                    shared.injected = req.injectDll;
+                    shared.phase = static_cast<int>(Phase::Done);
+                } else {
+                    { std::lock_guard<std::mutex> lock(shared.m); shared.detail = error; }
+                    shared.errorTick = GetTickCount64();
+                    shared.err = static_cast<int>(Err::Launch);
+                    shared.phase = static_cast<int>(Phase::Error);
+                }
+                shared.running = false;
+                requestFrame();
             });
         }
 
@@ -1159,6 +1216,7 @@ namespace {
 
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
+        openworld::registerProtocol();
         app.startPoller();
 
         MSG msg;
@@ -1207,6 +1265,65 @@ namespace {
             return 1;
         }
         std::wprintf(L"injected %s into %lu\n", dll.c_str(), static_cast<unsigned long>(pid));
+        return 0;
+    }
+
+    // `--open-world <folder> [--no-inject] [--dll <path>]`: the whole restart-into-a-world sequence without any window
+    // (also how it is tested without the DLL: `--no-inject`)
+    int runOpenWorld(int argc, wchar_t** argv) {
+        attachConsole();
+        if (argc < 3) {
+            std::wprintf(L"usage: Ma4Launcher.exe --open-world <folder> [--no-inject] [--dll <path>]\n");
+            return 2;
+        }
+        ma4req::Request req;
+        req.folder = argv[2];
+        req.id = std::to_string(ma4req::nowMs());
+        for (int i = 3; i < argc; ++i) {
+            const std::wstring a = argv[i];
+            if (a == L"--no-inject") req.injectDll = false;
+            else if (a == L"--dll" && i + 1 < argc) req.dll = std::filesystem::absolute(argv[++i]).wstring();
+        }
+        LauncherSettings settings;
+        settings.load();
+        std::wstring error;
+        return openworld::run(req, settings.dllPath, nullptr, nullptr, error) ? 0 : 1;
+    }
+
+    // `--serve`: no window. Answers "Play now" requests of the replay viewer while the game runs; ends by itself 20 s
+    // after the game is gone (a link start has 20 s to see the request). Only one such helper runs at a time.
+    int runServe() {
+        HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\Ma4LauncherServe");
+        if (!mutex) return 1;
+        if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(mutex);
+            return 0;
+        }
+        openworld::registerProtocol();
+        LauncherSettings settings;
+        settings.load();
+        ULONGLONG lastBusy = GetTickCount64(), nextGameCheck = 0;
+        bool gameRunning = false;
+        for (;;) {
+            ma4req::Request req;
+            if (ma4req::takeRequest(req)) {
+                ma4req::writeAck(req.id);
+                std::wstring error;
+                openworld::run(req, settings.dllPath, nullptr, nullptr, error);
+                lastBusy = GetTickCount64();
+                nextGameCheck = 0;
+                continue;
+            }
+            const ULONGLONG now = GetTickCount64();
+            if (now >= nextGameCheck) {
+                gameRunning = inject::findMinecraft() != 0;
+                nextGameCheck = now + 3000;
+            }
+            if (gameRunning) lastBusy = now;
+            if (!gameRunning && now - lastBusy > 20000) break;
+            Sleep(200);
+        }
+        CloseHandle(mutex);
         return 0;
     }
 
@@ -1271,6 +1388,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         rc = runInject(argc, argv);
     } else if (argv && argc >= 2 && std::wstring(argv[1]) == L"--render") {
         rc = runRender(argc, argv);
+    } else if (argv && argc >= 2 && std::wstring(argv[1]) == L"--open-world") {
+        rc = runOpenWorld(argc, argv);
+    } else if (argv && argc >= 2 && std::wstring(argv[1]) == L"--serve") {
+        rc = runServe();
     } else {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         rc = runWindow(inst);

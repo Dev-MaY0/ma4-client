@@ -234,6 +234,7 @@ set_source_files_properties("${MA4_LAUNCHER_RES}" PROPERTIES EXTERNAL_OBJECT TRU
 add_executable(ma4_launcher WIN32
         launcher/Launcher.cpp
         launcher/Injector.cpp
+        launcher/OpenWorld.cpp
         launcher/Wallpaper.cpp
         src/client/screen/ios/IosUi.cpp
         src/client/screen/ios/IosGlass.cpp
