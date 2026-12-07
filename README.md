@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/icon.png" width="128" alt="ma4 icon"></p>
 
-# ma4 Client  <small>v1.3.0</small>
+# ma4 Client  <small>v1.4.0</small>
 
 **ma4 Client** is a DLL modification for Minecraft Bedrock Edition (Windows 10/11) with an iPhone / iOS styled
 interface, 30+ customizable modules, a HUD editor, a replay recorder and a JavaScript plugin system.
@@ -29,9 +29,13 @@ Rendered offline by [`tools/ui-harness`](tools/ui-harness) (same UI code as the 
 | --- | --- |
 | ![Spotify HUD](docs/screenshots/hud-spotify.png) | ![Player list](docs/screenshots/hud-tablist.png) |
 
-| Replay in 3D |
-| --- |
-| ![Replay 3D](docs/screenshots/replay-3d.png) |
+| Replay in 3D (map) | Replay World view |
+| --- | --- |
+| ![Replay 3D](docs/screenshots/replay-3d.png) | ![Replay World](docs/screenshots/replay-world-free.png) |
+
+| World view: chase camera | World view: the player's eyes (POV) |
+| --- | --- |
+| ![World chase](docs/screenshots/replay-world-chase.png) | ![World POV](docs/screenshots/replay-world-pov.png) |
 
 ## What is different from Latite
 
@@ -143,7 +147,8 @@ progress bar with the time, and the lyrics of the song line by line.
 The recorder is a **read-only data recorder**: every game tick it stores your position / rotation and the players and
 mobs around you (up to 40 within 64 blocks) plus markers you drop. It also samples the **terrain map**: the top block of
 every column around you (colour + height, nearest chunks first, radius configurable in *Modules > Replay*), which the
-viewer draws as a top-down map with hill shading (toggle with the **Map** button). Recordings are written to
+viewer draws as a top-down map with hill shading (toggle with the **Map** button), and (since 1.4.0) the **blocks**
+themselves around you, which the viewer can show as a real 3D world (see below). Recordings are written to
 `%LocalAppData%\ma4\Replays\*.ma4replay` when you stop (or when the maximum length is reached / you leave the
 world).
 
@@ -152,15 +157,33 @@ world).
 - The viewer shows the recorded session on the terrain map (path, players, mobs, markers) with a scrubber, speed
   control, pan / zoom and a keyframed camera path.
 
-- The **3D** chip switches the viewer to a perspective view of the same map: the recorded surface as blocky terrain with
-  fog and sky, the path, markers, players and mobs standing in it. Drag to turn / tilt the camera around the player, wheel to
-  zoom, *Chase* to follow the player's heading.
+- The **3D** chip switches the viewer to a 3D view. For recordings that contain blocks (see below) it is the **World**
+  view; older recordings, and the **World** chip switched off, show the stylised height-field map (the recorded surface as
+  blocky terrain with fog and sky, drag to turn / tilt, wheel to zoom, *Chase* to follow the player's heading).
 
-The 3D view is a stylised rendering of the **recorded surface** (top block of every column), not the game's renderer: there
-are no caves or interiors, no block models, and the camera cannot leave the area that was recorded. A free camera that
-shows the real world would need the recorder to store every block and entity model and the game's own renderer to draw
-them, which needs deep, game-version specific work that cannot be validated here. Flarial's Replay Mod has no public
-documentation or source, so its exact behaviour was not reproduced.
+### World view (real blocks)
+
+While recording, the **world recorder** reads the blocks around you (16 x 16 x 16 sections, nearest first, a few per game
+tick, radius and on / off in *Modules > Replay*: *Record World*, *World Radius*). Sections next to you are read again every
+few seconds, so building and digging shows up. The viewer draws them as a real voxel world:
+
+- every block with the **game's own texture**, read from the installed game (`data\resource_packs\vanilla*`, nothing is
+  copied or shipped); water, glass, ice and leaves are transparent, grass / leaves / water are tinted, plants are crossed
+  planes, slabs / fences / panes / torches / carpets are partial boxes, lava glows, and there are fog and a sky;
+- blocks without a texture (add-on / server blocks such as Hive's, or a viewer that cannot find the game folder) are drawn
+  with the flat colour the recorder stored, so nothing is missing;
+- the recorded players (a Steve-like model with a face, yaw and a name tag) and mobs (boxes) stand in it, and the markers
+  are flags on the ground;
+- three cameras (the chip next to **3D**): **Chase** orbits the recorded player (drag, wheel; it stops in front of hills),
+  **POV** sees through the recorded player's eyes (drag to look around on top of it), **Free** flies anywhere
+  (**WASD** move, **Space** / **Shift** up / down, **Ctrl** fast, drag to look, wheel = speed).
+
+It is a CPU ray caster that runs on a worker thread (the menu never waits for it) and lowers its resolution when the
+machine is slow, so it needs no shaders and cannot disturb the game's renderer. What it is **not**: the game's renderer.
+Block states are not recorded (stair direction, slab half, door and log orientation are approximated), light is an
+"open sky" estimate, entities are boxes / a simple player model without the real skin, and the world is a snapshot (refreshed
+near you), not a per-tick block history. `tools/ui-harness/worldtest.exe` renders a made-up world with the real textures
+without the game (`build_worldtest.bat`).
 
 ## Releasing (maintainers)
 

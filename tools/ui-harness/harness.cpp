@@ -6,6 +6,7 @@
 #include "client/screen/ios/IosCards.h"
 #include "client/screen/ios/IosReplay3D.h"
 #include "client/screen/ios/IosShell.h"
+#include "world_synth.h"
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -196,6 +197,8 @@ static bool g_recording = false;
 static bool g_replayViewer = false;
 static bool g_replay3d = false;
 static float g_cam3d[3] = { 0.f, 34.f, 28.f }; // yaw offset, pitch down, distance
+static bool g_world = false;                   // the clip carries recorded blocks: the viewer's World view
+static int g_worldCam = 0;                     // 0 chase, 1 POV, 2 free
 
 // surface height of the synthetic world (the same formula the terrain chunks below are built from)
 static float syntheticTop(float wx, float wz) {
@@ -277,17 +280,53 @@ static std::shared_ptr<ReplayClip> makeClip() {
     return clip;
 }
 
+// A recording with blocks: the player walks a loop around the synthetic world's house (inside the recorded area)
+static std::shared_ptr<ReplayClip> makeWorldClip() {
+    auto clip = std::make_shared<ReplayClip>();
+    clip->title = L"2026-11-10  14:22:05";
+    static std::shared_ptr<ReplayWorld> world = synth::makeWorld();
+    clip->world = *world;
+    clip->terrain = makeClip()->terrain; // so that the 3D / World / Map chips are all there
+    const int n = 1200;
+    clip->duration = n * 0.05f;
+    for (int i = 0; i < n; ++i) {
+        ReplayFrame fr;
+        fr.t = i * 0.05f;
+        const float a = i * 0.012f;
+        fr.px = 12.f + 22.f * std::cos(a);
+        fr.pz = -2.f + 22.f * std::sin(a);
+        fr.py = static_cast<float>(synth::terrainHeight(static_cast<int>(std::floor(fr.px)), static_cast<int>(std::floor(fr.pz)))) + 1.f;
+        fr.yaw = a * 57.29f + 180.f; // walking along the loop: forward is the tangent
+        fr.pitch = 8.f;
+        for (int k = 0; k < 6; ++k) {
+            ReplayEntity e;
+            e.id = 100 + k;
+            e.type = k < 2 ? 319u : 10u + static_cast<uint32_t>(k);
+            e.player = k < 2;
+            e.name = k < 2 ? (k == 0 ? L"Steve" : L"Alex") : L"";
+            e.x = fr.px + 5.f * std::cos(a * 0.5f + k * 1.7f) + k * 1.5f;
+            e.z = fr.pz + 5.f * std::sin(a * 0.6f + k * 2.f) - k;
+            e.y = static_cast<float>(synth::terrainHeight(static_cast<int>(std::floor(e.x)), static_cast<int>(std::floor(e.z)))) + 1.f;
+            e.yaw = 40.f * k;
+            fr.entities.push_back(e);
+        }
+        clip->frames.push_back(fr);
+    }
+    clip->markers.push_back({ 14.f, 20.f, -6.f });
+    return clip;
+}
+
 static void buildFrame(Frame& f, Env& e, bool hudPreview) {
     f.replay.available = true;
     f.replay.recording = g_recording;
     f.replay.recordingSeconds = 83.f;
     f.replay.recordingMarkers = g_recording ? 2 : 0;
     f.replay.list = { { 11, L"2026-11-10  14:22:05", L"1:00  \u00B7  1.4 MB  \u00B7  2" }, { 12, L"2026-11-09  21:03:48", L"8:12  \u00B7  9.8 MB" } };
-    f.replay.load = [](uint64_t) { return makeClip(); };
+    f.replay.load = [](uint64_t) { return g_world ? makeWorldClip() : makeClip(); };
     f.replay.toggleRecording = [] {};
     f.replay.addMarker = [] {};
     f.replay.remove = [](uint64_t) {};
-    f.version = L"v1.3.0";
+    f.version = L"v1.4.0";
     f.str.appName = L"ma4";
     f.logo = e.logo.Get();
     struct M {
@@ -511,6 +550,8 @@ static void renderScenario(Env& e, const wchar_t* out, bool light, bool bright, 
     if (g_replayViewer) {
         shell.pushReplay(11);
         if (g_replay3d) shell.viewerSet3D(true, g_cam3d[0], g_cam3d[1], g_cam3d[2]);
+        if (g_world) shell.viewerSetWorld(g_worldCam, g_cam3d[0], g_cam3d[1], g_cam3d[2]);
+        if (g_world && g_worldCam == 2) shell.viewerSetFreeCam(2.f, 76.f, -40.f, 12.f, -22.f);
     }
     bool didPop = false, didSheet = false;
     for (int i = 0; i < frames; ++i) {
@@ -548,7 +589,8 @@ static void renderScenario(Env& e, const wchar_t* out, bool light, bool bright, 
                 }
             }
         }
-        if (g_replayViewer && i == frames - 50) shell.viewerSeek(34.f, false);
+        if (g_replayViewer && i == frames - 50) shell.viewerSeek(g_world ? 20.f : 34.f, false);
+        if (g_world) Sleep(14); // texture loader and render jobs run on their own threads
         shell.frame(ui, screen, f, true);
         ui.endFrame();
         HRESULT hr = e.ctx->EndDraw();
@@ -885,6 +927,16 @@ int wmain(int argc, wchar_t** argv) {
     renderScenario(e, p(L"23_replay3d_high.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
     renderScenario(e, p(L"24_replay3d_light.png").c_str(), true, true, Section::Replay, false, -1, false, 1500, 900, 0, 120);
     g_replay3d = false;
+    g_world = true;
+    g_worldCam = 0;
+    g_cam3d[0] = 200.f, g_cam3d[1] = 24.f, g_cam3d[2] = 13.f;
+    renderScenario(e, p(L"25_world_chase.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 150);
+    g_worldCam = 1;
+    g_cam3d[0] = 0.f, g_cam3d[1] = 18.f, g_cam3d[2] = 9.f;
+    renderScenario(e, p(L"26_world_pov.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 150);
+    g_worldCam = 2;
+    renderScenario(e, p(L"27_world_free.png").c_str(), true, true, Section::Replay, false, -1, false, 1500, 900, 0, 150);
+    g_world = false;
     g_replayViewer = false;
     g_search = L"c";
     renderScenario(e, p(L"15_search_focus.png").c_str(), false, false, Section::All, false, -1, false, 1500, 900, 0);

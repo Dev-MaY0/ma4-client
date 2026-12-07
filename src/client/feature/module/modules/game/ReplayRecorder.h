@@ -19,5 +19,7 @@ private:
     ValueType recordEntities = BoolValue(true);
     ValueType recordTerrain = BoolValue(true);
     ValueType terrainRadius = FloatValue(6.f);
+    ValueType recordWorld = BoolValue(true);
+    ValueType worldRadius = FloatValue(5.f);
     ValueType autoRecord = BoolValue(false);
 };

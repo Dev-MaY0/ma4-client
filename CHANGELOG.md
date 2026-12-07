@@ -3,6 +3,36 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.4.0] - 2026-12-07
+
+### Added
+- **World view in the Replay viewer**: the replay now shows the *real blocks* that were around you, not only the
+  recorded surface. Open a recording, press **3D**, and the **World** chip (on by default) draws the recorded world with
+  the game's own textures, translucent water / glass / ice, tinted grass and leaves, crossed-plane plants, slabs / fences /
+  panes / torches / carpets as partial boxes, glowing lava, fog and a sky. Players (a Steve-like model with a face, yaw and
+  a name tag), mobs (boxes) and your markers (flags) stand in it.
+  - Three cameras (the chip next to **3D**): **Chase** orbits the recorded player (it stops in front of hills),
+    **POV** looks through the recorded player's eyes (drag to look around on top of the recorded view), **Free** flies
+    anywhere: **WASD** move, **Space** / **Shift** up / down, **Ctrl** fast, drag to look, wheel = flying speed.
+  - New recorder: **Record World** (on by default) and **World Radius** (1-8 chunks, 5 by default) in *Modules > Replay*.
+    It reads 16 x 16 x 16 sections nearest-first, a few per game tick under a 1.5 ms budget (every read is guarded), keeps
+    the nearby sections fresh every few seconds so building and digging shows up, and stores them run-length encoded in
+    the `.ma4replay` file (format version 3; older files and older builds' files keep loading, they just have no world).
+  - Textures come from the installed game (`data\resource_packs\vanilla*` next to the running game, `$MA4_PACKS` or the
+    usual Microsoft Store / Xbox folders). Nothing is copied or shipped. Blocks without a texture (add-on / server blocks)
+    use the flat colour the recorder stored.
+  - It is a CPU ray caster on a worker thread (the menu never waits for it; it lowers its resolution when the machine is
+    slow), so it needs no shaders and cannot disturb the game's renderer. 9 ms for a 960 x 540 picture on the development PC.
+  - Not included: block states (stair direction, slab half, door / log orientation are approximated), per-block light (an
+    "open sky" estimate is used), entity skins / models (boxes and a simple player), and a per-tick block history (the world is
+    a snapshot that is refreshed near you).
+- `tools/ui-harness/worldtest.exe` (`build_worldtest.bat`) renders a made-up world with the real textures without the game;
+  harness scenes 25-27 show the three cameras.
+
+### Fixed
+- The terrain recorder never counted the columns it had read (`known` stayed 0), which made it re-sample columns
+  that were already complete.
+
 ## [1.3.0] - 2026-12-07
 
 ### Added

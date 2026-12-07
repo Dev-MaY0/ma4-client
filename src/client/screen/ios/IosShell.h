@@ -5,9 +5,12 @@
 
 #include "IosReplay.h"
 #include "IosReplay3D.h"
+#include "IosReplayWorld.h"
+#include "IosWorldAssets.h"
 #include "IosText.h"
 #include "IosUi.h"
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -157,6 +160,11 @@ namespace ios {
         std::wstring mapToggle = L"Map";
         std::wstring view3d = L"3D";
         std::wstring chase = L"Chase";
+        std::wstring world = L"World";
+        std::wstring pov = L"POV";
+        std::wstring free = L"Free";
+        std::wstring worldLoading = L"Loading block textures...";
+        std::wstring freeHint = L"WASD move  -  Space / Shift up, down  -  Ctrl fast  -  drag to look";
     };
 
     enum class Section {
@@ -218,13 +226,38 @@ namespace ios {
         void pushDetail(uint64_t id);
         void pushReplay(uint64_t id);
         /// Drops Direct2D bitmaps (terrain map). Call from the renderer cleanup event.
-        void releaseDeviceResources() { viewer_.terrainBitmaps.clear(); }
+        void releaseDeviceResources() {
+            viewer_.terrainBitmaps.clear();
+            if (viewer_.scene3d) viewer_.scene3d->bitmap.Reset();
+            if (viewer_.sceneWorld) {
+                viewer_.sceneWorld->bitmap.Reset();
+                viewer_.sceneWorld->bw = viewer_.sceneWorld->bh = 0;
+            }
+        }
         /// Test hook (UI harness): switches the replay viewer to the 3D view with the given camera.
         void viewerSet3D(bool on, float yawOffset, float pitchDown, float dist) {
             viewer_.mode3d = on;
             viewer_.yaw3d = yawOffset;
             viewer_.pitch3d = pitchDown;
             viewer_.dist3d = dist;
+        }
+        /// Test hook (UI harness): the World view (real blocks) with camera mode 0 chase / 1 POV / 2 free.
+        void viewerSetWorld(int cam, float yawOffset, float pitchDown, float dist) {
+            viewer_.mode3d = true;
+            viewer_.worldView = true;
+            viewer_.worldCam = cam;
+            viewer_.yaw3d = yawOffset;
+            viewer_.pitch3d = pitchDown;
+            viewer_.dist3d = dist;
+        }
+        /// Test hook (UI harness): puts the World view's free camera somewhere.
+        void viewerSetFreeCam(float x, float y, float z, float yaw, float pitch) {
+            viewer_.freeCam.x = x;
+            viewer_.freeCam.y = y;
+            viewer_.freeCam.z = z;
+            viewer_.freeCam.yaw = yaw;
+            viewer_.freeCam.pitch = pitch;
+            viewer_.freeInit = true;
         }
         void viewerSeek(float t, bool playing) {
             viewer_.time = t;
@@ -281,6 +314,8 @@ namespace ios {
         void drawReplayViewer(Ui& ui, Frame& f, Rect const& content, float offX, bool interactive);
         void drawReplay3D(Ui& ui, Rect const& canvas, Rect const& view, ReplayClip& clip, ReplayFrame const& fa,
                           ReplayFrame const& fb, float a, float pX, float pY, float pZ, float pYaw, bool interactive);
+        void drawReplayWorld(Ui& ui, Strings const& str, Rect const& canvas, Rect const& view, ReplayClip& clip, ReplayFrame const& fa,
+                             ReplayFrame const& fb, float a, float pX, float pY, float pZ, float pYaw, bool interactive);
         void drawPopover(Ui& ui, Rect const& win);
         void drawColorSheet(Ui& ui, Frame& f, Rect const& win);
         void applyScroll(Ui& ui, Scroll& sc, Rect const& view, bool interactive);
@@ -319,6 +354,36 @@ namespace ios {
                 Cam3D cam;
             };
             std::shared_ptr<Scene3D> scene3d;
+            // ---- World view (real blocks)
+            struct WorldJob {
+                std::atomic<bool> done { false };
+                Image3D img;
+                Cam3D cam;
+                uint64_t key = 0;
+                double ms = 0.0;
+            };
+            struct SceneWorld {
+                WorldScene scene;
+                std::shared_ptr<MaterialSet> mats;   // loaded on a thread
+                bool matsApplied = false;
+                Image3D shown;                       // the picture on screen (depth is used to hide labels behind blocks)
+                ComPtr<ID2D1Bitmap> bitmap;
+                int bw = 0, bh = 0;
+                uint64_t shownKey = 0;
+                Cam3D shownCam;
+                bool haveShown = false;
+                bool bitmapStale = false;            // `shown` is newer than the bitmap
+                std::shared_ptr<WorldJob> job;
+                float quality = 1.f;                 // render resolution factor, adapts to how fast the picture is made
+                float sinceRender = 1.f;
+            };
+            std::shared_ptr<SceneWorld> sceneWorld;
+            bool worldView = true;  // World (blocks) instead of the height-field map when the recording has blocks
+            int worldCam = 0;       // 0 chase, 1 POV (the recorded player's eyes), 2 free
+            float povYaw = 0.f, povPitch = 0.f; // user's look-around on top of the recorded view
+            bool freeInit = false;
+            Cam3D freeCam;
+            float freeSpeed = 9.f;  // blocks per second
             bool mode3d = false;
             bool chase = true;      // the camera follows the way the recorded player looks
             float yaw3d = 0.f;      // degrees: offset to the player's yaw while chasing, absolute otherwise

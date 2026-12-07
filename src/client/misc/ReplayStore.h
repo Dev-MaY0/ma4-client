@@ -5,10 +5,12 @@
 // Stopping the recording writes a compact binary ".ma4replay" file into the ma4 data folder. The iOS style
 // "Replay" page lists those files and plays them back in a top-down viewer.
 //
-// This is a read-only data recorder: it does not re-create the world and does not touch any game state.
+// This is a read-only data recorder: it only reads the game (entities, blocks) and does not touch any game state. The
+// blocks around the player are stored too, so that the viewer can draw the recorded world again.
 
 #include "client/event/Listener.h"
 #include "client/misc/ReplayTerrain.h"
+#include "client/misc/ReplayWorld.h"
 #include "client/screen/ios/IosReplay.h"
 
 #include <chrono>
@@ -31,6 +33,8 @@ public:
         bool recordEntities = true;
         bool recordTerrain = true;
         int terrainRadius = 6; // chunks
+        bool recordWorld = true; // the blocks themselves (the viewer's World view)
+        int worldRadius = 5;     // chunks
         float radius = 64.f;
         size_t entityLimit = 40;
     } config;
@@ -82,6 +86,7 @@ private:
     std::chrono::steady_clock::time_point startTime;
     ios::ReplayClip current;
     TerrainRecorder terrainRec;
+    WorldRecorder worldRec;
 
     bool listDirty = true;
     std::vector<ios::ReplayEntry> cachedList;

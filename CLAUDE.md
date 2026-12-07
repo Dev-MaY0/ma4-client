@@ -45,6 +45,12 @@ CMake caches absolute paths: if this folder is moved / renamed, delete `out/` fi
 - `src/client/screen/ios/IosReplay3D.*`, `IosShellReplay3D.cpp` - the replay viewer's 3D page: a software height-field renderer
   (voxel-space rays, parallel columns) over the recorded terrain chunks + projection of the path / players on top. Game
   independent; `harness --bench3d` times it, scenes 22-24 show it.
+- `src/client/screen/ios/IosWorldAssets.*`, `IosReplayWorld.*`, `IosShellReplayWorld.cpp` - the replay viewer's **World**
+  view: block classification + texture loader (reads the user's installed `vanilla*` resource packs, async), the CPU voxel
+  ray caster (`WorldScene`) and the viewer page with the Chase / POV / Free cameras. `client/misc/ReplayWorld.*` is the
+  recorder (16^3 sections via `BlockSource::getBlock`, SEH guarded, per-tick budget). Game independent except the recorder;
+  `tools/ui-harness/worldtest.exe` renders a synthetic world, harness scenes 25-27 the viewer. Do not name variables `near` /
+  `far` (windows.h macros): the harness does not include windows.h in those files, the DLL does.
 - `src/client/screen/ios/IosCards.*` - game independent cards for HUD modules (Spotify "Now Playing", Tab player list).
   They take plain data so the harness renders them; the modules (`modules/hud/SpotifyHUD.*`, `TabList.*`) only gather the
   data. `client/misc/NowPlaying.*` (Windows media controls via C++/WinRT, thread) and `client/misc/Lyrics.*` (LRCLIB,

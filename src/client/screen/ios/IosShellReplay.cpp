@@ -279,8 +279,13 @@ namespace ios {
             }
             viewer_.terrainIndexed = true;
         }
-        const bool use3D = viewer_.mode3d && haveTerrain;
-        if (use3D) {
+        const bool haveWorld = !clip.world.sections.empty();
+        const bool have3D = haveTerrain || haveWorld;
+        const bool use3D = viewer_.mode3d && have3D;
+        const bool useWorld = use3D && haveWorld && viewer_.worldView;
+        if (useWorld) {
+            drawReplayWorld(ui, f.str, canvas, view, clip, fa, fb, a, pX, pY, pZ, pYaw, interactive);
+        } else if (use3D && haveTerrain) {
             drawReplay3D(ui, canvas, view, clip, fa, fb, a, pX, pY, pZ, pYaw, interactive);
         }
         const bool drawTerrain = haveTerrain && viewer_.showTerrain && !use3D;
@@ -427,18 +432,34 @@ namespace ios {
         ui.popClipRRect();
         ui.strokeSmooth(canvas, R, pal.cardBorder, std::max(1.f, S(0.5f)));
 
-        // 3D: drag turns the camera around the player, the wheel moves it closer / further away
+        // 3D: drag turns the camera around the player, the wheel moves it closer / further away.
+        // World view: POV -> drag looks around, Free -> drag looks, the wheel sets the flying speed.
         if (use3D) {
             auto d = ui.drag(Ui::hashId("replay.canvas"), view);
             if (interactive && d.began) viewer_.dragLast = ui.mouse();
             if (interactive && d.active) {
                 Vec2 m = ui.mouse();
-                viewer_.yaw3d -= (m.x - viewer_.dragLast.x) * 0.32f / std::max(0.5f, ui.scale);
-                viewer_.pitch3d = std::clamp(viewer_.pitch3d + (m.y - viewer_.dragLast.y) * 0.22f / std::max(0.5f, ui.scale), 6.f, 82.f);
+                const float dx = (m.x - viewer_.dragLast.x) / std::max(0.5f, ui.scale), dy = (m.y - viewer_.dragLast.y) / std::max(0.5f, ui.scale);
+                if (useWorld && viewer_.worldCam == 1) {
+                    viewer_.povYaw -= dx * 0.25f;
+                    viewer_.povPitch = std::clamp(viewer_.povPitch - dy * 0.25f, -80.f, 80.f);
+                } else if (useWorld && viewer_.worldCam == 2) {
+                    viewer_.freeCam.yaw -= dx * 0.25f;
+                    viewer_.freeCam.pitch = std::clamp(viewer_.freeCam.pitch - dy * 0.25f, -89.f, 89.f);
+                } else {
+                    viewer_.yaw3d -= dx * 0.32f;
+                    viewer_.pitch3d = std::clamp(viewer_.pitch3d + dy * 0.22f, useWorld ? -12.f : 6.f, 82.f);
+                }
                 viewer_.dragLast = m;
             }
             if (interactive && ui.in.wheel != 0.f && view.contains(ui.mouse())) {
-                viewer_.dist3d = std::clamp(viewer_.dist3d * std::exp(ui.in.wheel * 0.0025f), 5.f, 260.f);
+                if (useWorld && viewer_.worldCam == 2) {
+                    viewer_.freeSpeed = std::clamp(viewer_.freeSpeed * std::exp(-ui.in.wheel * 0.003f), 1.5f, 80.f);
+                } else if (useWorld && viewer_.worldCam == 1) {
+                    // nothing to dolly in the recorded player's eyes
+                } else {
+                    viewer_.dist3d = std::clamp(viewer_.dist3d * std::exp(ui.in.wheel * 0.0025f), useWorld ? 2.f : 5.f, useWorld ? 120.f : 260.f);
+                }
                 ui.in.wheel = 0.f;
             }
         }
@@ -474,7 +495,7 @@ namespace ios {
             ui.text(chip, buf, cs);
 
             float rightEdge = canvas.right - S(12.f);
-            if (haveTerrain) {
+            if (have3D) {
                 // 2D / 3D
                 TextStyle ts3(Font::Semibold, S(13.f), viewer_.mode3d ? pal.accent : pal.secondaryLabel, HAlign::Center, VAlign::Center);
                 float w3 = ui.textWidth(f.str.view3d, ts3) + S(28.f);
@@ -487,19 +508,51 @@ namespace ios {
                 rightEdge = r3.left - S(8.f);
             }
             if (use3D) {
-                TextStyle cs3(Font::Semibold, S(13.f), viewer_.chase ? pal.accent : pal.secondaryLabel, HAlign::Center, VAlign::Center);
-                float wc = ui.textWidth(f.str.chase, cs3) + S(28.f);
-                Rect rc3(rightEdge - wc, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
-                auto cc = ui.click(Ui::hashId("replay.chase"), rc3, interactive);
-                ui.materialPill(rc3, rc3.getHeight() * 0.5f);
-                if (cc.pressed) ui.rrect(rc3, rc3.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
-                ui.text(rc3, f.str.chase, cs3);
-                if (cc.clicked) {
-                    viewer_.chase = !viewer_.chase;
-                    // keep what is on screen: switch between "relative to the player" and an absolute heading
-                    viewer_.yaw3d += viewer_.chase ? -viewer_.tyaw : viewer_.tyaw;
+                if (useWorld) {
+                    // camera: chase (orbit the recorded player) -> POV (their eyes) -> free (fly)
+                    std::wstring const& label = viewer_.worldCam == 1 ? f.str.pov : (viewer_.worldCam == 2 ? f.str.free : f.str.chase);
+                    TextStyle cs3(Font::Semibold, S(13.f), pal.accent, HAlign::Center, VAlign::Center);
+                    float wc = ui.textWidth(label, cs3) + S(28.f);
+                    Rect rc3(rightEdge - wc, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                    auto cc = ui.click(Ui::hashId("replay.worldcam"), rc3, interactive);
+                    ui.materialPill(rc3, rc3.getHeight() * 0.5f);
+                    if (cc.pressed) ui.rrect(rc3, rc3.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
+                    ui.text(rc3, label, cs3);
+                    if (cc.clicked) {
+                        viewer_.worldCam = (viewer_.worldCam + 1) % 3;
+                        viewer_.povYaw = 0.f;
+                        viewer_.povPitch = 0.f;
+                        viewer_.freeInit = false;
+                        if (viewer_.worldCam == 0) viewer_.pitch3d = std::clamp(viewer_.pitch3d, -12.f, 82.f);
+                    }
+                    rightEdge = rc3.left - S(8.f);
+                } else {
+                    TextStyle cs3(Font::Semibold, S(13.f), viewer_.chase ? pal.accent : pal.secondaryLabel, HAlign::Center, VAlign::Center);
+                    float wc = ui.textWidth(f.str.chase, cs3) + S(28.f);
+                    Rect rc3(rightEdge - wc, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                    auto cc = ui.click(Ui::hashId("replay.chase"), rc3, interactive);
+                    ui.materialPill(rc3, rc3.getHeight() * 0.5f);
+                    if (cc.pressed) ui.rrect(rc3, rc3.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
+                    ui.text(rc3, f.str.chase, cs3);
+                    if (cc.clicked) {
+                        viewer_.chase = !viewer_.chase;
+                        // keep what is on screen: switch between "relative to the player" and an absolute heading
+                        viewer_.yaw3d += viewer_.chase ? -viewer_.tyaw : viewer_.tyaw;
+                    }
+                    rightEdge = rc3.left - S(8.f);
                 }
-                rightEdge = rc3.left - S(8.f);
+                if (haveWorld && haveTerrain) {
+                    // World (real blocks) <-> height-field map
+                    TextStyle ws(Font::Semibold, S(13.f), viewer_.worldView ? pal.accent : pal.secondaryLabel, HAlign::Center, VAlign::Center);
+                    float ww = ui.textWidth(f.str.world, ws) + S(28.f);
+                    Rect rw(rightEdge - ww, canvas.top + S(12.f), rightEdge, canvas.top + S(12.f) + S(28.f));
+                    auto wc2 = ui.click(Ui::hashId("replay.world"), rw, interactive);
+                    ui.materialPill(rw, rw.getHeight() * 0.5f);
+                    if (wc2.pressed) ui.rrect(rw, rw.getHeight() * 0.5f, withAlpha(pal.label, 0.10f));
+                    ui.text(rw, f.str.world, ws);
+                    if (wc2.clicked) viewer_.worldView = !viewer_.worldView;
+                    rightEdge = rw.left - S(8.f);
+                }
             }
             if (haveTerrain && !use3D) {
                 TextStyle ms(Font::Semibold, S(13.f), viewer_.showTerrain ? pal.accent : pal.secondaryLabel, HAlign::Center,

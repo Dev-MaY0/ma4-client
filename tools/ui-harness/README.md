@@ -18,3 +18,7 @@ The harness also renders the HUD cards (Spotify "Now Playing", the Tab player li
 `19_tablist.png` and two more states.
 
 `out\harness.exe --bench3d` times the software renderer of the replay viewer's 3D page at four picture sizes.
+
+The replay **World** view has its own harness: `build_worldtest.bat` builds `out\worldtest.exe`, which renders a made-up world
+(terrain, lake, trees, house, glass, ice, lava, an add-on block) with the real textures to PNG files; `worldtest.exe --bench`
+times the ray caster. Scenes 25-27 of the main harness show the viewer with the Chase / POV / Free cameras.

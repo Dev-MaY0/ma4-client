@@ -217,6 +217,11 @@ ios::Strings ClickGUI::makeStrings() {
     s.cameraPathHint = LocalizeString::get("client.ui.replay.cameraPathHint");
     s.mapToggle = LocalizeString::get("client.ui.replay.map");
     s.chase = LocalizeString::get("client.ui.replay.chase");
+    s.world = LocalizeString::get("client.ui.replay.world");
+    s.pov = LocalizeString::get("client.ui.replay.pov");
+    s.free = LocalizeString::get("client.ui.replay.free");
+    s.worldLoading = LocalizeString::get("client.ui.replay.worldLoading");
+    s.freeHint = LocalizeString::get("client.ui.replay.freeHint");
     return s;
 }
 
@@ -431,6 +436,26 @@ bool ClickGUI::fillDetail(uint64_t id, ios::ModuleDetail& d) {
 // A throwing frame must never take the game with it (an exception that escapes the overlay event leaves Direct2D with
 // open layers and kills the whole HUD) and must never leave the menu half drawn: the frame is abandoned, the toolkit is
 // unwound, and after repeated failures the toolkit state is rebuilt from scratch.
+namespace {
+    // Held movement keys for the replay viewer's free camera (the menu swallows the key events, the key state is still readable).
+    uint32_t pollMoveKeys() {
+        HWND fg = GetForegroundWindow();
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        if (pid != GetCurrentProcessId()) return 0;
+        auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+        uint32_t m = 0;
+        if (down('W')) m |= ios::kMoveForward;
+        if (down('S')) m |= ios::kMoveBack;
+        if (down('A')) m |= ios::kMoveLeft;
+        if (down('D')) m |= ios::kMoveRight;
+        if (down(VK_SPACE)) m |= ios::kMoveUp;
+        if (down(VK_SHIFT)) m |= ios::kMoveDown;
+        if (down(VK_CONTROL)) m |= ios::kMoveFast;
+        return m;
+    }
+} // namespace
+
 void ClickGUI::onRender(Event&) {
     try {
         renderFrame();
@@ -506,6 +531,7 @@ void ClickGUI::renderFrame() {
     in.rightPressed = justClicked[1];
     in.wheel = pendingWheel;
     in.dt = rend.getDeltaTime() * 0.017f;
+    in.move = pollMoveKeys();
     pendingWheel = 0.f;
 
     const bool rtl = Ma4::get().getL10nData().isSelectedLanguageRightToLeft();

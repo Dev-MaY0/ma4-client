@@ -17,7 +17,7 @@
 
 namespace {
     constexpr uint32_t kMagic = 0x5052344Du; // "M4RP"
-    constexpr uint32_t kVersion = 2; // 2 = adds the terrain map section
+    constexpr uint32_t kVersion = 3; // 2 = adds the terrain map section, 3 = adds the world (block) section
     constexpr uint32_t kItemEntityType = 64;
 
     template<typename T>
@@ -134,11 +134,13 @@ bool ReplayStore::startRecording() {
 
     current = ios::ReplayClip {};
     terrainRec.reset();
+    worldRec.reset();
     current.frames.reserve(4096);
     startTime = std::chrono::steady_clock::now();
     entitiesFaulted = false;
     recording = true;
-    Logger::Info("Replay: recording started (entities: {}, map: {})", config.recordEntities, config.recordTerrain);
+    Logger::Info("Replay: recording started (entities: {}, map: {}, world: {})", config.recordEntities, config.recordTerrain,
+                 config.recordWorld);
     return true;
 }
 
@@ -149,6 +151,7 @@ void ReplayStore::stopRecording(bool save) {
     if (save && current.frames.size() >= 2) {
         current.duration = current.frames.back().t;
         current.terrain = terrainRec.snapshot();
+        if (config.recordWorld) current.world = worldRec.snapshot();
         if (saveCurrent()) {
             Ma4::getNotifications().push(LocalizeString::get("client.ui.replay.saved").value());
         }
@@ -156,6 +159,7 @@ void ReplayStore::stopRecording(bool save) {
     }
     current = ios::ReplayClip {};
     terrainRec.reset();
+    worldRec.reset();
 }
 
 void ReplayStore::toggleRecording() {
@@ -304,7 +308,9 @@ void ReplayStore::tickImpl(Event&) {
         }
     }
 
-    if (config.recordTerrain && !terrainRec.isDisabled()) {
+    const bool wantTerrain = config.recordTerrain && !terrainRec.isDisabled();
+    const bool wantWorld = config.recordWorld && !worldRec.isDisabled();
+    if (wantTerrain || wantWorld) {
         struct RegionCtx {
             SDK::ClientInstance* ci;
             SDK::BlockSource* region;
@@ -316,15 +322,26 @@ void ReplayStore::tickImpl(Event&) {
             },
             &rctx);
         if (ok && rctx.region) {
-            TerrainRecorder::Config tc;
-            tc.radiusChunks = config.terrainRadius;
-            terrainRec.update(rctx.region, pos, tc);
-            if (terrainRec.isDisabled()) {
-                Logger::Warn("Replay: reading blocks faulted - the map is switched off for this recording");
+            if (wantTerrain) {
+                TerrainRecorder::Config tc;
+                tc.radiusChunks = config.terrainRadius;
+                terrainRec.update(rctx.region, pos, tc);
+                if (terrainRec.isDisabled()) {
+                    Logger::Warn("Replay: reading blocks faulted - the map is switched off for this recording");
+                }
+            }
+            if (wantWorld) {
+                WorldRecorder::Config wc;
+                wc.radiusChunks = config.worldRadius;
+                worldRec.update(rctx.region, pos, wc);
+                if (worldRec.isDisabled()) {
+                    Logger::Warn("Replay: reading blocks faulted - the world is switched off for this recording");
+                }
             }
         } else if (!ok) {
-            Logger::Warn("Replay: could not get the block source - the map is not recorded");
+            Logger::Warn("Replay: could not get the block source - the map and the world are not recorded");
             config.recordTerrain = false;
+            config.recordWorld = false;
         }
     }
 
@@ -384,6 +401,36 @@ bool ReplayStore::saveCurrent() {
         put<int32_t>(buf, chunk.cz);
         buf.insert(buf.end(), chunk.rgb.begin(), chunk.rgb.end());
         for (auto h : chunk.height) put<int16_t>(buf, h);
+    }
+
+    // world section (version 3): palette, then the sections as runs of (block, count) in column order
+    put<uint32_t>(buf, static_cast<uint32_t>(current.world.palette.size()));
+    for (auto const& b : current.world.palette) {
+        put<uint8_t>(buf, b.kind);
+        for (int i = 0; i < 3; ++i) put<uint8_t>(buf, b.rgb[i]);
+        std::string nm = b.name;
+        if (nm.size() > 255) nm.resize(255);
+        put<uint8_t>(buf, static_cast<uint8_t>(nm.size()));
+        buf.insert(buf.end(), nm.begin(), nm.end());
+    }
+    put<uint32_t>(buf, static_cast<uint32_t>(current.world.sections.size()));
+    for (auto const& sec : current.world.sections) {
+        put<int32_t>(buf, sec.cx);
+        put<int32_t>(buf, sec.cz);
+        put<int16_t>(buf, sec.sy);
+        const size_t countAt = buf.size();
+        put<uint32_t>(buf, 0u);
+        uint32_t runs = 0;
+        size_t i = 0;
+        while (i < sec.ids.size()) {
+            size_t j = i + 1;
+            while (j < sec.ids.size() && sec.ids[j] == sec.ids[i]) ++j;
+            put<uint16_t>(buf, sec.ids[i]);
+            put<uint16_t>(buf, static_cast<uint16_t>(j - i));
+            ++runs;
+            i = j;
+        }
+        std::memcpy(buf.data() + countAt, &runs, sizeof(runs));
     }
 
     std::ofstream out(path, std::ios::binary);
@@ -506,6 +553,46 @@ std::shared_ptr<ios::ReplayClip> ReplayStore::load(uint64_t id) {
                     if (r.ok) clip->terrain.push_back(std::move(chunk));
                 }
             }
+        }
+        if (version >= 3 && r.ok) {
+            const uint32_t paletteCount = r.get<uint32_t>();
+            if (paletteCount <= 8000u) {
+                clip->world.palette.reserve(paletteCount);
+                for (uint32_t i = 0; i < paletteCount && r.ok; ++i) {
+                    ios::ReplayWorldBlock b;
+                    b.kind = r.get<uint8_t>();
+                    for (int k = 0; k < 3; ++k) b.rgb[k] = r.get<uint8_t>();
+                    const uint8_t n = r.get<uint8_t>();
+                    b.name = r.str(n);
+                    if (r.ok) clip->world.palette.push_back(std::move(b));
+                }
+                const uint32_t sectionCount = r.ok ? r.get<uint32_t>() : 0u;
+                if (sectionCount <= 60000u && !clip->world.palette.empty()) {
+                    clip->world.sections.reserve(sectionCount);
+                    for (uint32_t i = 0; i < sectionCount && r.ok; ++i) {
+                        ios::ReplayWorldSection sec;
+                        sec.cx = r.get<int32_t>();
+                        sec.cz = r.get<int32_t>();
+                        sec.sy = r.get<int16_t>();
+                        const uint32_t runs = r.get<uint32_t>();
+                        if (!r.ok || runs > 4096u) break;
+                        size_t at = 0;
+                        for (uint32_t k = 0; k < runs && r.ok; ++k) {
+                            const uint16_t id = r.get<uint16_t>();
+                            const uint16_t count = r.get<uint16_t>();
+                            if (at + count > sec.ids.size()) {
+                                r.ok = false;
+                                break;
+                            }
+                            std::fill_n(sec.ids.begin() + static_cast<std::ptrdiff_t>(at), count, id);
+                            at += count;
+                        }
+                        if (r.ok && at == sec.ids.size()) clip->world.sections.push_back(std::move(sec));
+                    }
+                }
+            }
+            // a damaged world section must not cost the rest of the recording
+            if (!r.ok) clip->world.sections.clear();
         }
         if (clip->frames.size() < 2) return nullptr;
         return clip;

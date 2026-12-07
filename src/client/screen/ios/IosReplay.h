@@ -42,12 +42,36 @@ namespace ios {
         ReplayTerrainChunk() { height.fill(kUnknown); }
     };
 
+    /// One block type of a recorded world. `kind` and `rgb` come from the recorder's name tables and are what the viewer
+    /// falls back to when the game's textures cannot be found (new / add-on blocks, no game folder next to the viewer).
+    struct ReplayWorldBlock {
+        std::string name;                 // "grass_block" (namespace removed)
+        uint8_t rgb[3] = { 128, 128, 128 };
+        uint8_t kind = 1;                 // 0 invisible (air, light blocks), 1 solid, 2 liquid
+    };
+
+    /// 16 x 16 x 16 blocks of the recorded world. `ids` are palette indices (0 = air); the order is column by column
+    /// (index = (lz * 16 + lx) * 16 + ly) so that runs of equal blocks are long.
+    struct ReplayWorldSection {
+        int32_t cx = 0, cz = 0; // chunk
+        int16_t sy = 0;         // section index: blocks y = sy * 16 .. sy * 16 + 15
+        std::array<uint16_t, 4096> ids {};
+    };
+
+    /// The blocks around the player, as far as the recorder could read them: a snapshot of the world, not a history.
+    struct ReplayWorld {
+        std::vector<ReplayWorldBlock> palette; // [0] is air
+        std::vector<ReplayWorldSection> sections;
+        [[nodiscard]] bool empty() const { return sections.empty(); }
+    };
+
     struct ReplayClip {
         std::wstring title;
         float duration = 0.f;
         std::vector<ReplayFrame> frames;
         std::vector<ReplayMarker> markers;
         std::vector<ReplayTerrainChunk> terrain;
+        ReplayWorld world;
     };
 
     struct ReplayEntry {

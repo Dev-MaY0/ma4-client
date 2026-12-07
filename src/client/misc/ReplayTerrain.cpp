@@ -596,7 +596,7 @@ void TerrainRecorder::update(SDK::BlockSource* region, Vec3 const& playerPos, Co
             if (sampleColumnGuarded(region, cx * 16 + lx, cz * 16 + lz, yTop, yBottom, rgb, h)) {
                 std::memcpy(&b.data.rgb[b.cursor * 3], rgb, 3);
                 b.data.height[b.cursor] = h;
-                if (b.data.height[b.cursor] == ios::ReplayTerrainChunk::kUnknown) ++b.known;
+                ++b.known;
             } else if (b.data.height[b.cursor] == ios::ReplayTerrainChunk::kUnknown) {
                 ++b.unknown;
                 // a chunk that has produced nothing after a couple of rows is almost certainly not loaded yet:

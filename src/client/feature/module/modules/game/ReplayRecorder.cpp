@@ -34,6 +34,17 @@ ReplayRecorder::ReplayRecorder()
     radSetting->callback = [this](Setting&) {
         applyConfig();
     };
+    auto worldSetting = addSetting("recordWorld", LocalizeString::get("client.module.replay.recordWorld.name"),
+                                   LocalizeString::get("client.module.replay.recordWorld.desc"), recordWorld);
+    worldSetting->callback = [this](Setting&) {
+        applyConfig();
+    };
+    auto worldRadSetting = addSliderSetting("worldRadius", LocalizeString::get("client.module.replay.worldRadius.name"),
+                                            LocalizeString::get("client.module.replay.worldRadius.desc"), worldRadius,
+                                            FloatValue(1.f), FloatValue(8.f), FloatValue(1.f), "recordWorld"_istrue);
+    worldRadSetting->callback = [this](Setting&) {
+        applyConfig();
+    };
     addSetting("autoRecord", LocalizeString::get("client.module.replay.autoRecord.name"),
                LocalizeString::get("client.module.replay.autoRecord.desc"), autoRecord);
 
@@ -52,6 +63,8 @@ void ReplayRecorder::applyConfig() {
     cfg.recordEntities = std::get<BoolValue>(recordEntities).value;
     cfg.recordTerrain = std::get<BoolValue>(recordTerrain).value;
     cfg.terrainRadius = std::clamp(static_cast<int>(std::get<FloatValue>(terrainRadius).value), 1, 12);
+    cfg.recordWorld = std::get<BoolValue>(recordWorld).value;
+    cfg.worldRadius = std::clamp(static_cast<int>(std::get<FloatValue>(worldRadius).value), 1, 8);
 }
 
 void ReplayRecorder::onKey(Event& evG) {

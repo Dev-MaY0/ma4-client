@@ -52,6 +52,17 @@ namespace ios {
         bool rightPressed = false; // secondary button went down since last frame
         float wheel = 0.f;         // scroll delta in pixels, positive = content moves up (scroll down)
         float dt = 1.f / 60.f;     // seconds
+        uint32_t move = 0;         // held movement keys (kMove*) - only the replay viewer's free camera reads them
+    };
+
+    enum : uint32_t {
+        kMoveForward = 1u << 0,
+        kMoveBack = 1u << 1,
+        kMoveLeft = 1u << 2,
+        kMoveRight = 1u << 3,
+        kMoveUp = 1u << 4,
+        kMoveDown = 1u << 5,
+        kMoveFast = 1u << 6
     };
 
     enum class Appearance {
