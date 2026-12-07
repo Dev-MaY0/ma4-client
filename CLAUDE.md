@@ -58,7 +58,10 @@ CMake caches absolute paths: if this folder is moved / renamed, delete `out/` fi
   own size; pick the body texture of a client entity ("default" / "base...", not the alphabetically first key).
 - `src/client/misc/ReplayWorldExport.*`, `ReplayWorldTemplate.h` - "Open in Minecraft": writes a recording as a real Bedrock
   world folder (level.dat 8-byte header + LE NBT, LevelDB written as a WAL: MANIFEST + one `000003.log` of WriteBatch
-  records, chunk keys 0x2B Data3D / 0x2F subchunks v9, a script behavior pack that spawns / teleports the recorded mobs).
+  records, chunk keys 0x2B Data3D / 0x2F subchunks v9, a script behavior pack that spawns / teleports the recorded mobs,
+  a world resource pack + custom entities `ma4:player_<n>` for the recorded player skins; the packs must keep the
+  working add-on format: entity `format_version` 1.21.90, `min_engine_version` [1,21,90], `events`, `entity_alphatest`,
+  pack icon + texts, BP -> RP dependency, otherwise the game silently drops them).
   `ReplayWorldTemplate.h` is generated from a game-made world (level.dat + bookkeeping keys; see the comments in the
   file, do not hand edit). The world is always the fixed folder `Ma4Replay` (refilled in place, the game only lists
   folders that existed at start). Game independent; `tools/ui-harness/worldexport.exe` writes one from a synthetic clip.

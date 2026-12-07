@@ -19,6 +19,8 @@ namespace replayexport {
         int64_t seed = 0;
         /// Adds a behavior pack with a script that spawns the recorded mobs / players and moves them along their recorded paths.
         bool playback = true;
+        /// Players are custom entities with the recorded skin (a world resource pack + entity definitions) instead of armor stands.
+        bool playerSkins = true;
         /// Empty: a new folder `Ma4Replay_<time>`. Otherwise this folder name inside the worlds directory is (re)written in place -
         /// the game only lists world folders that existed when it started, so a fixed folder that already shows up in the world list
         /// can be refilled with a new replay while the game sits on the title screen.
@@ -32,6 +34,7 @@ namespace replayexport {
         int chunks = 0;
         int subchunks = 0;
         int tracks = 0;               // recorded entity paths the playback script moves
+        int skins = 0;                // recorded player skins written as textures
         uint64_t blocks = 0;         // non-air blocks written
         uint64_t bytes = 0;           // size of the database log
     };

@@ -3,6 +3,31 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.6.1] - 2026-12-07
+
+### Added
+- **Player skins in the real Minecraft replay world.** "Open in Minecraft" now writes a resource pack next to the behavior
+  pack: every recorded player with a skin gets its own custom entity (`ma4:player_<n>`, classic or slim model, the recorded
+  skin PNG re-encoded as 64x64; HD skins are downsampled) so the game renders the real player model instead of an armor
+  stand. Recorded players without a skin use `ma4:player_steve` / `ma4:player_alex` (the game's own textures). The
+  nameplate shows the player name.
+- **Walking animation + head look.** The playback script drives the arm / leg swing through the entity properties
+  `ma4:walk` and `ma4:phase` (teleported entities do not trigger the vanilla walk queries); the head follows the recorded
+  pitch / yaw. `Options::playerSkins` (default on) turns the custom entities off again (armor stands as in 1.6.0).
+- `worldexport.exe` writes two skinned test players and prints the skin count.
+
+### Fixed
+- The world packs now use the same format as a working add-on of the game (entity `format_version` 1.21.90,
+  `min_engine_version` 1.21.90, `events`, `entity_alphatest`, pack icon + texts, behavior pack -> resource pack
+  dependency). With the older 1.21.0 format the game did not register the custom entities and reset the world's
+  resource pack list.
+- Action-bar playback HUD uses plain ASCII "PLAY / PAUSE" text with `§` colour codes (no missing glyphs).
+
+### Known limits
+- The game may still show its "failed to load a resource / behavior pack" notice when the replay world is opened; the
+  packs and entities load anyway (cause not found). Skins only for recorded players, walking is a generic swing, block
+  states and a home-screen Replay button are still not done.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added

@@ -26,6 +26,9 @@ int main(int argc, char** argv) {
     clip.title = L"Harness world";
     clip.world = *synth::makeWorld(radius);
     clip.selfName = L"Recorder";
+    // the recorded skins (made-up test skins): the recording player (slim) and "Alpha"; "Beta" has none and wears the game's default skin
+    clip.skins.push_back(synth::makeSkin(1, true, L"Recorder"));
+    clip.skins.push_back(synth::makeSkin(0, false, L"Alpha"));
     clip.entityTypes = { { 1, "minecraft:pig" }, { 2, "minecraft:cow" }, { 3, "minecraft:zombie" }, { 4, "minecraft:sheep" }, { 5, "minecraft:chicken" } };
     auto ground = [](float x, float z) { return static_cast<float>(synth::terrainHeight(static_cast<int>(std::floor(x)), static_cast<int>(std::floor(z))) + 1); };
     // 60 seconds, 10 samples per second: the recording player walks a circle, a few mobs and another player move about
@@ -49,19 +52,23 @@ int main(int argc, char** argv) {
         add(3, 4, false, -6.f, -6.f, t * 40.f);                                                                          // sheep turning on the spot
         add(4, 3, false, 9.f * std::cos(t * 0.15f + 3.f), 9.f * std::sin(t * 0.15f + 3.f), 90.f);                        // zombie
         add(5, 319, true, 3.f * std::cos(t * 0.5f), 3.f * std::sin(t * 0.5f), t * 28.f, L"Alpha");                       // another player
+        add(7, 319, true, -4.f + 0.5f * t, -3.f, 270.f, L"Beta");                                                         // a player without a recorded skin, walking
         if (t >= 20.f && t <= 40.f) add(6, 5, false, 2.f + (t - 20.f) * 0.4f, -2.f, 0.f);                                // a chicken that is only there for a while
         clip.frames.push_back(std::move(f));
     }
 
     replayexport::Options opt;
     opt.levelName = L"Ma4 Replay (harness)";
-    if (argc > 3) opt.folderName = std::filesystem::path(argv[3]).wstring(); // refill this existing replay world in place
+    if (argc > 3) {
+        opt.folderName = std::filesystem::path(argv[3]).wstring(); // (re)write this replay world in place
+        opt.levelName = opt.folderName;                           // the folder name is the name in the world list
+    }
     auto r = replayexport::writeWorld(clip, dir, opt);
     if (!r.ok) {
         std::printf("FAILED: %s\n", r.error.c_str());
         return 1;
     }
-    std::printf("wrote %s\n  %d chunks, %d subchunks, %llu blocks, log %llu bytes, %d entity paths\n", r.folder.string().c_str(), r.chunks, r.subchunks,
-                static_cast<unsigned long long>(r.blocks), static_cast<unsigned long long>(r.bytes), r.tracks);
+    std::printf("wrote %s\n  %d chunks, %d subchunks, %llu blocks, log %llu bytes, %d entity paths, %d skins\n", r.folder.string().c_str(), r.chunks,
+                r.subchunks, static_cast<unsigned long long>(r.blocks), static_cast<unsigned long long>(r.bytes), r.tracks, r.skins);
     return 0;
 }

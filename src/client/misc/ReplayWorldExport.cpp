@@ -454,6 +454,7 @@ namespace replayexport {
             std::string type;
             std::string name;
             bool player = false;
+            bool skinned = false; // `type` is one of the ma4:player_* entities (custom model + skin + walk animation)
             std::vector<Sample> s;
         };
 
@@ -524,6 +525,367 @@ namespace replayexport {
             return tracks;
         }
 
+        // ------------------------------------------------------------------ player skins
+        // A recorded player is shown by a custom entity `ma4:player_<n>`: a behavior pack entity (name tag, two float properties that
+        // the script drives for the walk animation) + a world resource pack with the player model, the skin as a PNG and the walk /
+        // look animations. Players whose skin was not recorded wear the game's own Steve / Alex.
+        struct SkinKind {
+            std::string id;      // entity identifier
+            std::string texture; // texture path inside a resource pack, without extension
+            bool slim = false;
+            std::vector<uint8_t> png; // empty: the texture is one of the game's own
+        };
+
+        uint32_t crc32png(const uint8_t* p, size_t n) {
+            static const std::array<uint32_t, 256> table = [] {
+                std::array<uint32_t, 256> t {};
+                for (uint32_t i = 0; i < 256; ++i) {
+                    uint32_t c = i;
+                    for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                    t[i] = c;
+                }
+                return t;
+            }();
+            uint32_t crc = 0xFFFFFFFFu;
+            for (size_t i = 0; i < n; ++i) crc = table[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
+            return ~crc;
+        }
+
+        void be32(Bytes& b, uint32_t x) {
+            b.u8(x >> 24), b.u8(x >> 16), b.u8(x >> 8), b.u8(x);
+        }
+
+        void pngChunk(Bytes& out, const char type[4], std::vector<uint8_t> const& data) {
+            be32(out, static_cast<uint32_t>(data.size()));
+            const size_t start = out.v.size();
+            out.raw(type, 4);
+            out.raw(data.data(), data.size());
+            be32(out, crc32png(out.v.data() + start, out.v.size() - start));
+        }
+
+        /// 8 bit RGBA PNG with uncompressed (stored) deflate blocks: a 64 x 64 skin is 16 KB, which is fine.
+        std::vector<uint8_t> makePng(int w, int h, std::vector<uint32_t> const& argb) {
+            Bytes raw;
+            for (int y = 0; y < h; ++y) {
+                raw.u8(0); // filter: none
+                for (int x = 0; x < w; ++x) {
+                    const uint32_t p = argb[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+                    raw.u8(p >> 16), raw.u8(p >> 8), raw.u8(p), raw.u8(p >> 24);
+                }
+            }
+            Bytes z;
+            z.u8(0x78), z.u8(0x01);
+            size_t pos = 0;
+            do {
+                const size_t n = std::min<size_t>(65535, raw.v.size() - pos);
+                const bool last = pos + n >= raw.v.size();
+                z.u8(last ? 1 : 0);
+                z.u16(static_cast<uint32_t>(n));
+                z.u16(static_cast<uint32_t>(~n) & 0xFFFFu);
+                z.raw(raw.v.data() + pos, n);
+                pos += n;
+            } while (pos < raw.v.size());
+            uint32_t a = 1, b = 0;
+            for (uint8_t c : raw.v) {
+                a = (a + c) % 65521u;
+                b = (b + a) % 65521u;
+            }
+            be32(z, (b << 16) | a);
+
+            Bytes out;
+            static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+            out.raw(sig, 8);
+            Bytes ihdr;
+            be32(ihdr, static_cast<uint32_t>(w)), be32(ihdr, static_cast<uint32_t>(h));
+            ihdr.u8(8), ihdr.u8(6), ihdr.u8(0), ihdr.u8(0), ihdr.u8(0);
+            pngChunk(out, "IHDR", ihdr.v);
+            pngChunk(out, "IDAT", z.v);
+            pngChunk(out, "IEND", {});
+            return out.v;
+        }
+
+        /// The recorded skin as a 64 x 64 image (the model of the resource pack uses that layout): the old 64 x 32 layout is
+        /// converted, HD skins are averaged down.
+        bool normalizeSkin64(ios::ReplaySkin const& skin, std::vector<uint32_t>& out) {
+            const int w = skin.width, h = skin.height;
+            if (w < 32 || h < 16 || skin.px.size() < static_cast<size_t>(w) * static_cast<size_t>(h)) return false;
+            const int unit = std::max(1, w / 64);
+            const int big = 64 * unit;
+            std::vector<uint32_t> img(static_cast<size_t>(big) * static_cast<size_t>(big), 0u);
+            auto px = [&](int x, int y) -> uint32_t& { return img[static_cast<size_t>(y) * static_cast<size_t>(big) + static_cast<size_t>(x)]; };
+            for (int y = 0; y < std::min(h, big); ++y) {
+                for (int x = 0; x < std::min(w, big); ++x) px(x, y) = skin.px[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+            }
+            if (h * 2 <= w + 1 && h * 2 >= w - 1) {
+                // old 64 x 32 skin: the left arm and leg are the right ones, mirrored
+                auto copyFlipped = [&](int sx, int sy, int dx, int dy, int rw, int rh) {
+                    for (int y = 0; y < rh; ++y) {
+                        for (int x = 0; x < rw; ++x) px(dx + x, dy + y) = px(sx + rw - 1 - x, sy + y);
+                    }
+                };
+                auto limb = [&](int su, int sv, int du, int dv) {
+                    const int d4 = 4 * unit, h12 = 12 * unit;
+                    copyFlipped((su + 4) * unit, sv * unit, (du + 4) * unit, dv * unit, d4, d4);
+                    copyFlipped((su + 8) * unit, sv * unit, (du + 8) * unit, dv * unit, d4, d4);
+                    copyFlipped(su * unit, (sv + 4) * unit, (du + 8) * unit, (dv + 4) * unit, d4, h12);
+                    copyFlipped((su + 8) * unit, (sv + 4) * unit, du * unit, (dv + 4) * unit, d4, h12);
+                    copyFlipped((su + 4) * unit, (sv + 4) * unit, (du + 4) * unit, (dv + 4) * unit, d4, h12);
+                    copyFlipped((su + 12) * unit, (sv + 4) * unit, (du + 12) * unit, (dv + 4) * unit, d4, h12);
+                };
+                limb(0, 16, 16, 48);
+                limb(40, 16, 32, 48);
+            }
+            // a skin whose face is entirely transparent stores no alpha channel at all: make everything opaque then
+            bool faceEmpty = true;
+            for (int y = 8 * unit; y < 16 * unit && faceEmpty; ++y) {
+                for (int x = 8 * unit; x < 16 * unit; ++x) {
+                    if ((px(x, y) >> 24) != 0) {
+                        faceEmpty = false;
+                        break;
+                    }
+                }
+            }
+            if (faceEmpty) {
+                for (auto& p : img) p |= 0xFF000000u;
+            }
+            if (unit == 1) {
+                out = std::move(img);
+                return true;
+            }
+            out.assign(64u * 64u, 0u);
+            const uint32_t cells = static_cast<uint32_t>(unit * unit);
+            for (int y = 0; y < 64; ++y) {
+                for (int x = 0; x < 64; ++x) {
+                    uint64_t sa = 0, sr = 0, sg = 0, sb = 0;
+                    for (int v = 0; v < unit; ++v) {
+                        for (int u = 0; u < unit; ++u) {
+                            const uint32_t p = px(x * unit + u, y * unit + v);
+                            const uint32_t al = p >> 24;
+                            sa += al;
+                            sr += ((p >> 16) & 255u) * al;
+                            sg += ((p >> 8) & 255u) * al;
+                            sb += (p & 255u) * al;
+                        }
+                    }
+                    if (sa == 0) continue;
+                    const uint32_t al = static_cast<uint32_t>((sa + cells / 2) / cells);
+                    out[static_cast<size_t>(y) * 64u + static_cast<size_t>(x)] = (al << 24) | (static_cast<uint32_t>(sr / sa) << 16) |
+                                                                                    (static_cast<uint32_t>(sg / sa) << 8) | static_cast<uint32_t>(sb / sa);
+                }
+            }
+            return true;
+        }
+
+        /// Gives every player track the entity that wears its skin; returns the entities that are used.
+        std::vector<SkinKind> assignSkins(ios::ReplayClip const& clip, std::vector<Track>& tracks) {
+            std::vector<SkinKind> kinds;
+            std::map<std::string, size_t> byName;
+            int steve = -1, alex = -1, recorded = 0;
+            auto defaultKind = [&](bool slim) {
+                int& slot = slim ? alex : steve;
+                if (slot < 0) {
+                    SkinKind k;
+                    k.id = slim ? "ma4:player_alex" : "ma4:player_steve";
+                    k.texture = slim ? "textures/entity/alex" : "textures/entity/steve";
+                    k.slim = slim;
+                    kinds.push_back(std::move(k));
+                    slot = static_cast<int>(kinds.size()) - 1;
+                }
+                return static_cast<size_t>(slot);
+            };
+            for (auto& tr : tracks) {
+                if (!tr.player) continue;
+                auto it = byName.find(tr.name);
+                size_t idx = 0;
+                if (it != byName.end()) {
+                    idx = it->second;
+                } else {
+                    bool found = false;
+                    for (auto const& sk : clip.skins) {
+                        if (toUtf8(sk.name) != tr.name) continue;
+                        std::vector<uint32_t> img;
+                        if (!normalizeSkin64(sk, img)) break;
+                        SkinKind k;
+                        k.id = "ma4:player_" + std::to_string(recorded);
+                        k.texture = "textures/entity/ma4/skin_" + std::to_string(recorded);
+                        k.slim = sk.slim;
+                        k.png = makePng(64, 64, img);
+                        ++recorded;
+                        kinds.push_back(std::move(k));
+                        idx = kinds.size() - 1;
+                        found = true;
+                        break;
+                    }
+                    if (!found) {
+                        uint32_t hash = 2166136261u; // FNV-1a: the same name always gets the same default skin
+                        for (unsigned char c : tr.name) hash = (hash ^ c) * 16777619u;
+                        idx = defaultKind((hash & 1u) != 0);
+                    }
+                    byName[tr.name] = idx;
+                }
+                tr.type = kinds[idx].id;
+                tr.skinned = true;
+            }
+            return kinds;
+        }
+
+        std::string subst(std::string text, std::string const& key, std::string const& value) {
+            for (size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + value.size())) text.replace(at, key.size(), value);
+            return text;
+        }
+
+        std::string fileStem(SkinKind const& k) { // "ma4:player_3" -> "ma4_player_3"
+            std::string s = k.id;
+            std::replace(s.begin(), s.end(), ':', '_');
+            return s;
+        }
+
+        std::string kindBehaviorJson(SkinKind const& k) {
+            return subst(R"JS({
+  "format_version": "1.21.90",
+  "minecraft:entity": {
+    "description": {
+      "identifier": "%ID%",
+      "is_spawnable": false,
+      "is_summonable": true,
+      "is_experimental": false,
+      "properties": {
+        "ma4:walk": { "type": "float", "default": 0, "range": [0, 1], "client_sync": true },
+        "ma4:phase": { "type": "float", "default": 0, "range": [0, 360], "client_sync": true }
+      }
+    },
+    "components": {
+      "minecraft:type_family": { "family": [ "ma4_replay" ] },
+      "minecraft:collision_box": { "width": 0.6, "height": 1.8 },
+      "minecraft:health": { "value": 20, "max": 20 },
+      "minecraft:fire_immune": {},
+      "minecraft:persistent": {},
+      "minecraft:nameable": { "always_show": true, "allow_name_tag_renaming": false }
+    },
+    "events": {}
+  }
+}
+)JS", "%ID%", k.id);
+        }
+
+        std::string kindClientJson(SkinKind const& k) {
+            std::string t = R"JS({
+  "format_version": "1.10.0",
+  "minecraft:client_entity": {
+    "description": {
+      "identifier": "%ID%",
+      "materials": { "default": "entity_alphatest" },
+      "textures": { "default": "%TEX%" },
+      "geometry": { "default": "%GEO%" },
+      "animations": { "look": "animation.ma4.player.look", "walk": "animation.ma4.player.walk" },
+      "scripts": { "scale": "0.9375", "animate": [ "look", "walk" ] },
+      "render_controllers": [ "controller.render.default" ],
+      "enable_attachables": false
+    }
+  }
+}
+)JS";
+            t = subst(t, "%ID%", k.id);
+            t = subst(t, "%TEX%", k.texture);
+            return subst(t, "%GEO%", k.slim ? "geometry.ma4.player_slim" : "geometry.ma4.player");
+        }
+
+        std::string geometryJson() {
+            auto one = [](const char* id, int armW) {
+                std::string t = R"JS(    {
+      "description": { "identifier": "%ID%", "texture_width": 64, "texture_height": 64,
+                       "visible_bounds_width": 3, "visible_bounds_height": 3, "visible_bounds_offset": [0, 1.25, 0] },
+      "bones": [
+        { "name": "root", "pivot": [0, 0, 0] },
+        { "name": "body", "parent": "root", "pivot": [0, 24, 0], "cubes": [ { "origin": [-4, 12, -2], "size": [8, 12, 4], "uv": [16, 16] } ] },
+        { "name": "jacket", "parent": "body", "pivot": [0, 24, 0], "cubes": [ { "origin": [-4, 12, -2], "size": [8, 12, 4], "uv": [16, 32], "inflate": 0.25 } ] },
+        { "name": "head", "parent": "body", "pivot": [0, 24, 0], "cubes": [ { "origin": [-4, 24, -4], "size": [8, 8, 8], "uv": [0, 0] } ] },
+        { "name": "hat", "parent": "head", "pivot": [0, 24, 0], "cubes": [ { "origin": [-4, 24, -4], "size": [8, 8, 8], "uv": [32, 0], "inflate": 0.5 } ] },
+        { "name": "rightArm", "parent": "body", "pivot": [-5, 22, 0], "cubes": [ { "origin": [%RX%, 12, -2], "size": [%AW%, 12, 4], "uv": [40, 16] } ] },
+        { "name": "rightSleeve", "parent": "rightArm", "pivot": [-5, 22, 0], "cubes": [ { "origin": [%RX%, 12, -2], "size": [%AW%, 12, 4], "uv": [40, 32], "inflate": 0.25 } ] },
+        { "name": "leftArm", "parent": "body", "pivot": [5, 22, 0], "cubes": [ { "origin": [4, 12, -2], "size": [%AW%, 12, 4], "uv": [32, 48] } ] },
+        { "name": "leftSleeve", "parent": "leftArm", "pivot": [5, 22, 0], "cubes": [ { "origin": [4, 12, -2], "size": [%AW%, 12, 4], "uv": [48, 48], "inflate": 0.25 } ] },
+        { "name": "rightLeg", "parent": "root", "pivot": [-2, 12, 0], "cubes": [ { "origin": [-4, 0, -2], "size": [4, 12, 4], "uv": [0, 16] } ] },
+        { "name": "rightPants", "parent": "rightLeg", "pivot": [-2, 12, 0], "cubes": [ { "origin": [-4, 0, -2], "size": [4, 12, 4], "uv": [0, 32], "inflate": 0.25 } ] },
+        { "name": "leftLeg", "parent": "root", "pivot": [2, 12, 0], "cubes": [ { "origin": [0, 0, -2], "size": [4, 12, 4], "uv": [16, 48] } ] },
+        { "name": "leftPants", "parent": "leftLeg", "pivot": [2, 12, 0], "cubes": [ { "origin": [0, 0, -2], "size": [4, 12, 4], "uv": [0, 48], "inflate": 0.25 } ] }
+      ]
+    })JS";
+                t = subst(t, "%ID%", id);
+                t = subst(t, "%RX%", std::to_string(-4 - armW));
+                return subst(t, "%AW%", std::to_string(armW));
+            };
+            return "{\n  \"format_version\": \"1.12.0\",\n  \"minecraft:geometry\": [\n" + one("geometry.ma4.player", 4) + ",\n" +
+                   one("geometry.ma4.player_slim", 3) + "\n  ]\n}\n";
+        }
+
+        const char* kAnimationJson = R"JS({
+  "format_version": "1.8.0",
+  "animations": {
+    "animation.ma4.player.look": {
+      "loop": true,
+      "bones": { "head": { "rotation": [ "q.target_x_rotation", "q.target_y_rotation", 0 ] } }
+    },
+    "animation.ma4.player.walk": {
+      "loop": true,
+      "bones": {
+        "rightArm": { "rotation": [ "Math.cos(q.property('ma4:phase')) * 45 * q.property('ma4:walk')", 0, 0 ] },
+        "leftArm": { "rotation": [ "-Math.cos(q.property('ma4:phase')) * 45 * q.property('ma4:walk')", 0, 0 ] },
+        "rightLeg": { "rotation": [ "-Math.cos(q.property('ma4:phase')) * 50 * q.property('ma4:walk')", 0, 0 ] },
+        "leftLeg": { "rotation": [ "Math.cos(q.property('ma4:phase')) * 50 * q.property('ma4:walk')", 0, 0 ] }
+      }
+    }
+  }
+}
+)JS";
+
+        constexpr const char* kResourcePackUuid = "7b3e9a41-2c5d-4f68-8e17-d0a4c6f19b52";
+
+        /// The world resource pack that carries the models + skins of the player entities.
+        bool writeResourcePack(fs::path const& folder, std::vector<SkinKind> const& kinds) {
+            std::error_code ec;
+            const fs::path pack = folder / "resource_packs" / "ma4_replay_rp";
+            fs::create_directories(pack / "models" / "entity", ec);
+            fs::create_directories(pack / "animations", ec);
+            fs::create_directories(pack / "entity", ec);
+            fs::create_directories(pack / "textures" / "entity" / "ma4", ec);
+            if (ec) return false;
+            const std::string manifest =
+                "{\n  \"format_version\": 2,\n  \"header\": {\n    \"name\": \"ma4 Replay skins\",\n    \"description\": \"Player models and skins of a replay recorded with ma4 Client\",\n"
+                "    \"uuid\": \"" + std::string(kResourcePackUuid) + "\",\n    \"version\": [1, 0, 0],\n    \"min_engine_version\": [1, 21, 90]\n  },\n"
+                "  \"modules\": [\n    { \"type\": \"resources\", \"uuid\": \"e2a8d5c7-4b19-4306-97fe-3c81a5b0d6f4\", \"version\": [1, 0, 0] }\n  ],\n"
+                "  \"metadata\": { \"authors\": [ \"ma4 Client\" ] }\n}\n";
+            bool ok = writeFile(pack / "manifest.json", manifest.data(), manifest.size());
+            {
+                // an icon + a language list, like every pack the game's own tools write
+                std::vector<uint32_t> icon(64u * 64u);
+                for (uint32_t y = 0; y < 64; ++y) {
+                    for (uint32_t x = 0; x < 64; ++x) icon[y * 64u + x] = 0xFF000000u | ((40u + x * 2u) << 16) | ((90u + y) << 8) | 200u;
+                }
+                const std::vector<uint8_t> png = makePng(64, 64, icon);
+                ok &= writeFile(pack / "pack_icon.png", png.data(), png.size());
+                fs::create_directories(pack / "texts", ec);
+                const std::string langs = "[\n  \"en_US\"\n]\n";
+                ok &= writeFile(pack / "texts" / "languages.json", langs.data(), langs.size());
+                const std::string lang = "pack.name=ma4 Replay skins\npack.description=Player models and skins of a replay recorded with ma4 Client\n";
+                ok &= writeFile(pack / "texts" / "en_US.lang", lang.data(), lang.size());
+            }
+            const std::string geo = geometryJson();
+            ok &= writeFile(pack / "models" / "entity" / "ma4_player.geo.json", geo.data(), geo.size());
+            ok &= writeFile(pack / "animations" / "ma4_player.animation.json", kAnimationJson, std::strlen(kAnimationJson));
+            for (auto const& k : kinds) {
+                const std::string client = kindClientJson(k);
+                ok &= writeFile(pack / "entity" / (fileStem(k) + ".entity.json"), client.data(), client.size());
+                if (!k.png.empty()) {
+                    const std::string name = k.texture.substr(k.texture.rfind('/') + 1) + ".png";
+                    ok &= writeFile(pack / "textures" / "entity" / "ma4" / name, k.png.data(), k.png.size());
+                }
+            }
+            const std::string list = std::string("[\n  { \"pack_id\": \"") + kResourcePackUuid + "\", \"version\": [1, 0, 0] }\n]\n";
+            ok &= writeFile(folder / "world_resource_packs.json", list.data(), list.size());
+            return ok;
+        }
+
         std::string num(float v, int decimals) {
             char b[40];
             std::snprintf(b, sizeof b, "%.*f", decimals, static_cast<double>(v));
@@ -544,6 +906,25 @@ let ready = false;
 let lastHud = -1;
 const live = new Map();
 const retryAt = new Map();
+const anim = new Map();
+
+// Teleported entities do not walk as far as the game's own animations are concerned: the walk cycle of the player entities is
+// driven from here (how far the recorded entity moved since the last tick).
+function animate(i, e, p) {
+    let st = anim.get(i);
+    if (!st) { st = { x: p.x, z: p.z, w: 0, ph: 0 }; anim.set(i, st); }
+    const dx = p.x - st.x, dz = p.z - st.z;
+    let d = Math.sqrt(dx * dx + dz * dz);
+    if (d > 2.5) d = 0; // a jump (seek, restart), not a step
+    st.x = p.x; st.z = p.z;
+    const target = Math.min(1, (d * 20) / 4.3);
+    st.w += (target - st.w) * 0.4;
+    st.ph = (st.ph + d * 130) % 360;
+    try {
+        e.setProperty("ma4:walk", Math.max(0, Math.min(1, st.w)));
+        e.setProperty("ma4:phase", Math.max(0, Math.min(360, st.ph)));
+    } catch (err) {}
+}
 
 function valid(e) {
     try { return typeof e.isValid === "function" ? e.isValid() : !!e.isValid; } catch (err) { return false; }
@@ -593,6 +974,7 @@ function spawnFor(tr, p, dim, tick) {
 function clearAll() {
     for (const e of live.values()) { try { if (valid(e)) e.remove(); } catch (err) {} }
     live.clear();
+    anim.clear();
 }
 
 function hud(tick) {
@@ -635,7 +1017,7 @@ system.runInterval(() => {
         const active = T >= first && T <= last + 0.05;
         let e = live.get(i);
         if (!active) {
-            if (e) { try { if (valid(e)) e.remove(); } catch (err) {} live.delete(i); }
+            if (e) { try { if (valid(e)) e.remove(); } catch (err) {} live.delete(i); anim.delete(i); }
             continue;
         }
         const p = sampleAt(tr, T);
@@ -647,7 +1029,9 @@ system.runInterval(() => {
         }
         try { e.teleport({ x: p.x, y: p.y, z: p.z }, { rotation: { x: p.pitch, y: p.yaw } }); } catch (err) {
             live.delete(i);
+            continue;
         }
+        if (tr.p) animate(i, e, p);
     }
 
     if (tick % 4 === 0) hud(tick);
@@ -690,7 +1074,7 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
             js += "];\nconst TRACKS = [\n";
             for (size_t i = 0; i < tracks.size(); ++i) {
                 auto const& t = tracks[i];
-                js += "{n:" + jsString(t.type) + ",name:" + jsString(t.name) + ",s:[";
+                js += "{n:" + jsString(t.type) + ",name:" + jsString(t.name) + (t.skinned ? ",p:1" : "") + ",s:[";
                 for (size_t k = 0; k < t.s.size(); ++k) {
                     auto const& s = t.s[k];
                     if (k) js += ",";
@@ -815,9 +1199,15 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
             }
         }
         const char* emptyList = "[]\n";
-        writeFile(folder / "world_resource_packs.json", emptyList, 3);
         fs::remove_all(folder / "behavior_packs", ec);
-        const std::vector<Track> tracks = opt.playback ? buildTracks(clip) : std::vector<Track> {};
+        fs::remove_all(folder / "resource_packs", ec);
+        std::vector<Track> tracks = opt.playback ? buildTracks(clip) : std::vector<Track> {};
+        const std::vector<SkinKind> kinds = opt.playback && opt.playerSkins ? assignSkins(clip, tracks) : std::vector<SkinKind> {};
+        if (kinds.empty() || !writeResourcePack(folder, kinds)) {
+            writeFile(folder / "world_resource_packs.json", emptyList, 3);
+        } else {
+            for (auto const& k : kinds) res.skins += k.png.empty() ? 0 : 1;
+        }
         if (tracks.empty()) {
             writeFile(folder / "world_behavior_packs.json", emptyList, 3);
         } else {
@@ -840,12 +1230,22 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
             fs::create_directories(pack / "scripts", ec);
             const std::string manifest =
                 "{\n  \"format_version\": 2,\n  \"header\": {\n    \"name\": \"ma4 Replay\",\n    \"description\": \"Plays back a replay recorded with ma4 Client\",\n"
-                "    \"uuid\": \"" + std::string(kPackUuid) + "\",\n    \"version\": [1, 0, 0],\n    \"min_engine_version\": [1, 21, 0]\n  },\n"
+                "    \"uuid\": \"" + std::string(kPackUuid) + "\",\n    \"version\": [1, 0, 0],\n    \"min_engine_version\": [1, 21, 90]\n  },\n"
                 "  \"modules\": [\n    { \"type\": \"data\", \"uuid\": \"a3c1e7b2-8d4f-4c19-b5a6-2e9f0d718c45\", \"version\": [1, 0, 0] },\n"
                 "    { \"type\": \"script\", \"language\": \"javascript\", \"uuid\": \"c7f40b9d-1e26-4d83-a05b-6b3d9e2f7a18\", \"version\": [1, 0, 0], "
                 "\"entry\": \"scripts/main.js\" }\n  ],\n"
-                "  \"dependencies\": [\n    { \"module_name\": \"@minecraft/server\", \"version\": \"2.0.0\" }\n  ]\n}\n";
+                "  \"dependencies\": [\n" +
+                std::string(kinds.empty() ? "" : std::string("    { \"uuid\": \"") + kResourcePackUuid + "\", \"version\": [1, 0, 0] },\n") +
+                "    { \"module_name\": \"@minecraft/server\", \"version\": \"2.0.0\" }\n  ],\n"
+                "  \"metadata\": { \"authors\": [ \"ma4 Client\" ] }\n}\n";
             writeFile(pack / "manifest.json", manifest.data(), manifest.size());
+            if (!kinds.empty()) {
+                fs::create_directories(pack / "entities", ec);
+                for (auto const& k : kinds) {
+                    const std::string json = kindBehaviorJson(k);
+                    writeFile(pack / "entities" / (fileStem(k) + ".json"), json.data(), json.size());
+                }
+            }
             const std::string script = buildScript(clip, tracks, areas, sx, sy, sz, static_cast<float>(lowest == (1 << 20) ? -48 : lowest - 32));
             writeFile(pack / "scripts" / "main.js", script.data(), script.size());
             const std::string list = std::string("[\n  { \"pack_id\": \"") + kPackUuid + "\", \"version\": [1, 0, 0] }\n]\n";

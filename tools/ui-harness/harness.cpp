@@ -333,7 +333,7 @@ static void buildFrame(Frame& f, Env& e, bool hudPreview) {
     f.replay.remove = [](uint64_t) {};
     f.replay.openInMinecraft = [](std::shared_ptr<ios::ReplayClip>) {};
     f.replay.openStatus = L"World created. Restart Minecraft once, then open \"Ma4 Replay\" in Singleplayer.";
-    f.version = L"v1.6.0";
+    f.version = L"v1.6.1";
     f.str.appName = L"ma4";
     f.logo = e.logo.Get();
     struct M {
