@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace synth {
 
@@ -175,6 +176,80 @@ namespace synth {
         }
         (void)snow;
         return std::make_shared<ios::ReplayWorld>(std::move(b.world));
+    }
+
+    // ---- original test skins (64 x 64 layout). They are made up for the harness: two colour schemes, a mark on the character's
+    // right cheek, a red cuff on the right arm and a blue one on the left, so that a mirrored model is easy to spot.
+    struct SkinCanvas {
+        std::vector<uint32_t> px = std::vector<uint32_t>(64 * 64, 0u);
+        void rect(int x, int y, int w, int h, uint32_t c) {
+            for (int j = 0; j < h; ++j) {
+                for (int i = 0; i < w; ++i) {
+                    if (x + i >= 0 && x + i < 64 && y + j >= 0 && y + j < 64) px[static_cast<size_t>(y + j) * 64u + static_cast<size_t>(x + i)] = c;
+                }
+            }
+        }
+        // the six faces of a box of w x h x d pixels whose texture starts at (u, v)
+        void box(int u, int v, int w, int h, int d, uint32_t top, uint32_t bottom, uint32_t right, uint32_t front, uint32_t left, uint32_t back) {
+            rect(u + d, v, w, d, top);
+            rect(u + d + w, v, w, d, bottom);
+            rect(u, v + d, d, h, right);
+            rect(u + d, v + d, w, h, front);
+            rect(u + d + w, v + d, d, h, left);
+            rect(u + 2 * d + w, v + d, w, h, back);
+        }
+    };
+
+    inline ios::ReplaySkin makeSkin(int variant, bool slim, std::wstring const& name) {
+        const uint32_t skin = variant == 0 ? 0xFFE0B48Au : 0xFFB9855Cu;
+        const uint32_t hair = variant == 0 ? 0xFF3A2A20u : 0xFFD8B24Cu;
+        const uint32_t shirt = variant == 0 ? 0xFF2E8B8Bu : 0xFF8E3B8Eu;
+        const uint32_t trousers = variant == 0 ? 0xFF39415Cu : 0xFF55633Au;
+        const uint32_t shoes = 0xFF4A4A52u;
+        const uint32_t red = 0xFFD43A32u, blue = 0xFF3A62D4u, white = 0xFFF2F2F2u, dark = 0xFF1B1B2Au, band = 0xFFF2A431u;
+        SkinCanvas c;
+        const int arm = slim ? 3 : 4;
+        // head (0,0): hair on top / back / the sides above the ears, skin elsewhere
+        c.box(0, 0, 8, 8, 8, hair, skin, skin, skin, skin, hair);
+        c.rect(0, 8, 8, 3, hair);   // right side, upper rows
+        c.rect(16, 8, 8, 3, hair);  // left side, upper rows
+        c.rect(8, 8, 8, 2, hair);   // fringe
+        c.rect(9, 12, 2, 1, white); // eyes (the character's right eye is at the left of the picture)
+        c.rect(13, 12, 2, 1, white);
+        c.rect(10, 12, 1, 1, dark);
+        c.rect(14, 12, 1, 1, dark);
+        c.rect(11, 15, 2, 1, 0xFF8C4A3Cu); // mouth
+        c.rect(9, 14, 2, 1, red);           // a mark on the right cheek
+        // body (16,16): shirt with a white chest stripe, belt line
+        c.box(16, 16, 8, 12, 4, shirt, trousers, shirt, shirt, shirt, shirt);
+        c.rect(20, 22, 8, 1, white);
+        c.rect(20, 27, 8, 1, 0xFF70491Fu);
+        // right arm (40,16): red cuff at the hand end; left arm (32,48): blue cuff
+        c.box(40, 16, arm, 12, 4, shirt, skin, shirt, shirt, shirt, shirt);
+        c.rect(40, 16 + 4 + 9, 4 + arm + 4 + arm, 3, red);
+        c.rect(40 + 4, 16 + 4 + 11, arm, 1, skin);
+        c.box(32, 48, arm, 12, 4, shirt, skin, shirt, shirt, shirt, shirt);
+        c.rect(32, 48 + 4 + 9, 4 + arm + 4 + arm, 3, blue);
+        // legs: right (0,16), left (16,48)
+        c.box(0, 16, 4, 12, 4, trousers, shoes, trousers, trousers, trousers, trousers);
+        c.rect(0, 16 + 4 + 10, 16, 2, shoes);
+        c.box(16, 48, 4, 12, 4, trousers, shoes, trousers, trousers, trousers, trousers);
+        c.rect(16, 48 + 4 + 10, 16, 2, shoes);
+        // second layer: a head band, a jacket hem, sleeve cuffs (everything else stays transparent)
+        c.rect(32 + 0, 8 + 1, 32, 2, band); // all four sides of the hat layer, rows 1..2 (above the eyes)
+        c.rect(32 + 8, 0, 8, 8, 0x00000000u);
+        c.rect(32 + 16, 0, 8, 8, 0x00000000u);
+        c.rect(16, 32 + 4 + 10, 24, 2, 0xFF1F5C5Cu);
+        c.rect(40, 32 + 4 + 8, 16, 1, 0xFFE8E8E8u);
+        c.rect(48, 48 + 4 + 8, 16, 1, 0xFFE8E8E8u);
+
+        ios::ReplaySkin out;
+        out.name = name;
+        out.width = 64;
+        out.height = 64;
+        out.slim = slim;
+        out.px = std::move(c.px);
+        return out;
     }
 
 } // namespace synth

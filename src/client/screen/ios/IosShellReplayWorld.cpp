@@ -32,7 +32,9 @@ namespace ios {
         if (!viewer_.sceneWorld) {
             auto sw = std::make_shared<Viewer::SceneWorld>();
             sw->scene.build(clip.world);
+            sw->scene.setSkins(clip.skins);
             sw->mats = buildMaterialsAsync(clip.world.palette);
+            sw->models = buildModelsAsync(clip.entityTypes);
             viewer_.sceneWorld = sw;
         }
         std::shared_ptr<Viewer::SceneWorld> keep = viewer_.sceneWorld;
@@ -43,6 +45,11 @@ namespace ios {
         if (!sw.matsApplied && sw.mats && sw.mats->done.load(std::memory_order_acquire) && !sw.job) {
             sw.scene.setMaterials(sw.mats);
             sw.matsApplied = true;
+            sw.shownKey = 0;
+        }
+        if (!sw.modelsApplied && sw.models && sw.models->done.load(std::memory_order_acquire) && !sw.job) {
+            sw.scene.setModels(sw.models);
+            sw.modelsApplied = true;
             sw.shownKey = 0;
         }
 
@@ -146,6 +153,7 @@ namespace ios {
             d.yaw = eyaw;
             d.player = e.player;
             d.color = worldEntityColor(e.player ? hashName(e.name) : e.type, e.player);
+            sw.scene.assignModel(d, e.type, e.name);
             ents.push_back(d);
         }
         {
@@ -156,6 +164,7 @@ namespace ios {
             me.yaw = pYaw;
             me.player = true;
             me.color = worldEntityColor(0x4D41594Fu, true);
+            sw.scene.assignModel(me, 0, clip.selfName);
             const float ddx = cam.x - pX, ddy = cam.y - (pY + 0.9f), ddz = cam.z - pZ;
             me.hidden = mode == 1 || (ddx * ddx + ddy * ddy + ddz * ddz) < 0.9f * 0.9f;
             ents.push_back(me);
@@ -167,7 +176,8 @@ namespace ios {
         const int ih = std::max(16, static_cast<int>(static_cast<float>(iw) * canvas.getHeight() / std::max(1.f, canvas.getWidth())));
         uint64_t key = 1469598103934665603ull;
         for (int64_t v : { q(cam.x), q(cam.y), q(cam.z), q(cam.yaw), q(cam.pitch), q(cam.py), q(cam.fovX), static_cast<int64_t>(iw), static_cast<int64_t>(ih),
-                           static_cast<int64_t>(viewer_.time * 20.f), static_cast<int64_t>(sw.matsApplied ? 1 : 0), static_cast<int64_t>(mode) }) {
+                           static_cast<int64_t>(viewer_.time * 20.f), static_cast<int64_t>(sw.matsApplied ? 1 : 0), static_cast<int64_t>(sw.modelsApplied ? 1 : 0),
+                           static_cast<int64_t>(mode) }) {
             key = (key ^ static_cast<uint64_t>(v)) * 1099511628211ull;
         }
 

@@ -65,6 +65,15 @@ namespace ios {
         [[nodiscard]] bool empty() const { return sections.empty(); }
     };
 
+    /// A player's skin as it was in the game (version 4 recordings). Pixels are 0xAARRGGBB, width x height (64 x 64,
+    /// 128 x 128 ... or the old 64 x 32 layout, which the viewer converts).
+    struct ReplaySkin {
+        std::wstring name;   // the player name it belongs to
+        uint16_t width = 0, height = 0;
+        bool slim = false;   // 3 pixel wide arms
+        std::vector<uint32_t> px;
+    };
+
     struct ReplayClip {
         std::wstring title;
         float duration = 0.f;
@@ -72,6 +81,11 @@ namespace ios {
         std::vector<ReplayMarker> markers;
         std::vector<ReplayTerrainChunk> terrain;
         ReplayWorld world;
+        /// The game's numeric entity type ids with their identifiers ("minecraft:pig", "myaddon:robot"), version 4.
+        std::vector<std::pair<uint32_t, std::string>> entityTypes;
+        /// Skins of the players that were around (and the recording player), version 4.
+        std::vector<ReplaySkin> skins;
+        std::wstring selfName; // the recording player's name (its skin is in `skins`)
     };
 
     struct ReplayEntry {

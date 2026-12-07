@@ -287,6 +287,11 @@ static std::shared_ptr<ReplayClip> makeWorldClip() {
     static std::shared_ptr<ReplayWorld> world = synth::makeWorld();
     clip->world = *world;
     clip->terrain = makeClip()->terrain; // so that the 3D / World / Map chips are all there
+    // skins of the recorded players (original test skins) and the names of the mob types, as the recorder stores them
+    clip->selfName = L"Alpha";
+    clip->skins.push_back(synth::makeSkin(0, false, L"Alpha"));
+    clip->skins.push_back(synth::makeSkin(1, true, L"Beta"));
+    clip->entityTypes = { { 12u, "minecraft:pig" }, { 13u, "minecraft:cow" }, { 14u, "minecraft:zombie" }, { 15u, "minecraft:sheep" } };
     const int n = 1200;
     clip->duration = n * 0.05f;
     for (int i = 0; i < n; ++i) {
@@ -303,7 +308,7 @@ static std::shared_ptr<ReplayClip> makeWorldClip() {
             e.id = 100 + k;
             e.type = k < 2 ? 319u : 10u + static_cast<uint32_t>(k);
             e.player = k < 2;
-            e.name = k < 2 ? (k == 0 ? L"Steve" : L"Alex") : L"";
+            e.name = k < 2 ? (k == 0 ? L"Beta" : L"Nobody") : L""; // "Nobody" has no recorded skin: the game's default one is used
             e.x = fr.px + 5.f * std::cos(a * 0.5f + k * 1.7f) + k * 1.5f;
             e.z = fr.pz + 5.f * std::sin(a * 0.6f + k * 2.f) - k;
             e.y = static_cast<float>(synth::terrainHeight(static_cast<int>(std::floor(e.x)), static_cast<int>(std::floor(e.z)))) + 1.f;
@@ -326,7 +331,7 @@ static void buildFrame(Frame& f, Env& e, bool hudPreview) {
     f.replay.toggleRecording = [] {};
     f.replay.addMarker = [] {};
     f.replay.remove = [](uint64_t) {};
-    f.version = L"v1.4.0";
+    f.version = L"v1.5.0";
     f.str.appName = L"ma4";
     f.logo = e.logo.Get();
     struct M {

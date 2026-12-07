@@ -366,6 +366,8 @@ namespace ios {
                 WorldScene scene;
                 std::shared_ptr<MaterialSet> mats;   // loaded on a thread
                 bool matsApplied = false;
+                std::shared_ptr<ModelSet> models;    // entity models + default skins, loaded on a thread
+                bool modelsApplied = false;
                 Image3D shown;                       // the picture on screen (depth is used to hide labels behind blocks)
                 ComPtr<ID2D1Bitmap> bitmap;
                 int bw = 0, bh = 0;

@@ -37,6 +37,10 @@ Rendered offline by [`tools/ui-harness`](tools/ui-harness) (same UI code as the 
 | --- | --- |
 | ![World chase](docs/screenshots/replay-world-chase.png) | ![World POV](docs/screenshots/replay-world-pov.png) |
 
+| World view: player skins (two recorded ones + the game's default) | World view: the game's own mob models |
+| --- | --- |
+| ![World skins](docs/screenshots/replay-world-skins.png) | ![World mobs](docs/screenshots/replay-world-mobs.png) |
+
 ## What is different from Latite
 
 - **Renamed** to ma4 Client (DLL: `ma4.dll`, data folder: `%LocalAppData%\ma4`).
@@ -170,20 +174,35 @@ few seconds, so building and digging shows up. The viewer draws them as a real v
 - every block with the **game's own texture**, read from the installed game (`data\resource_packs\vanilla*`, nothing is
   copied or shipped); water, glass, ice and leaves are transparent, grass / leaves / water are tinted, plants are crossed
   planes, slabs / fences / panes / torches / carpets are partial boxes, lava glows, and there are fog and a sky;
-- blocks without a texture (add-on / server blocks such as Hive's, or a viewer that cannot find the game folder) are drawn
-  with the flat colour the recorder stored, so nothing is missing;
-- the recorded players (a Steve-like model with a face, yaw and a name tag) and mobs (boxes) stand in it, and the markers
-  are flags on the ground;
+- **add-on / custom blocks** (since 1.5.0) use the textures of the packs installed on your PC: the active resource packs
+  of the game (`global_resource_packs.json`) win over the vanilla ones, every other pack in your `resource_packs` /
+  `development_resource_packs` folders (all Minecraft user folders and the packs inside your recent worlds) fills the gaps,
+  and a behavior pack's custom block gets the texture named in its `minecraft:material_instances`. `$MA4_EXTRA_PACKS`
+  (semicolon list of pack folders) adds more. Blocks that still have no texture (server-side packs that are not on disk,
+  encrypted marketplace packs, a viewer that cannot find the game folder) are drawn with the flat colour the recorder
+  stored, so nothing is missing; a custom block's *shape* (custom geometry) is drawn as a cube;
+- the recorded **players wear their skin** (since 1.5.0): the recorder stores each player's skin (classic or slim arms,
+  second layer: hat / jacket / sleeves / trousers, HD sizes) in the recording, and the viewer draws the real 64 x 64
+  player model with it; a player whose skin could not be read gets the game's default Steve / Alex skin. Mobs are drawn
+  with **the game's own model and texture** (read from `models\entity` / `entity` / `textures\entity` of the installed
+  packs, so an add-on's custom entity works too when its pack is installed) in the rest pose; an entity without a model
+  is a coloured box. The markers are flags on the ground;
 - three cameras (the chip next to **3D**): **Chase** orbits the recorded player (drag, wheel; it stops in front of hills),
   **POV** sees through the recorded player's eyes (drag to look around on top of it), **Free** flies anywhere
   (**WASD** move, **Space** / **Shift** up / down, **Ctrl** fast, drag to look, wheel = speed).
 
 It is a CPU ray caster that runs on a worker thread (the menu never waits for it) and lowers its resolution when the
-machine is slow, so it needs no shaders and cannot disturb the game's renderer. What it is **not**: the game's renderer.
-Block states are not recorded (stair direction, slab half, door and log orientation are approximated), light is an
-"open sky" estimate, entities are boxes / a simple player model without the real skin, and the world is a snapshot (refreshed
-near you), not a per-tick block history. `tools/ui-harness/worldtest.exe` renders a made-up world with the real textures
-without the game (`build_worldtest.bat`).
+machine is slow, so it needs no shaders and cannot disturb the game's renderer. What it is **not**: the game's renderer, so
+it is not a 1:1 copy of the game. Block states are not recorded (stair direction, slab half, door and log orientation are
+approximated), light is an "open sky" estimate, models do not move (no walking / attack animation, no armour, held items or
+capes; parts the game only shows in some situations, such as saddles, are left out), the world is a snapshot (refreshed near
+you), not a per-tick block history, and what is not on your PC (server-only packs, encrypted packs) cannot be drawn.
+`tools/ui-harness/worldtest.exe` renders a made-up world with made-up skins and the real textures / models without the game
+(`build_worldtest.bat`).
+
+Not verified without the game: reading the skin and the entity identifier from the running game (`Player::getSkin`,
+`Actor::getEntityTypeName`) uses the client's existing SDK offsets; if one of them does not match your game version, the
+recorder switches that part off for the recording (it is guarded) and the viewer falls back to the default skin / boxes.
 
 ## Releasing (maintainers)
 

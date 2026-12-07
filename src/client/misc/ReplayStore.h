@@ -19,6 +19,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace SDK {
@@ -70,6 +72,9 @@ private:
     void onTick(class Event& ev);
     void tickImpl(class Event& ev);
     bool sampleEntities(SDK::Level* level, SDK::Actor* localPlayer, float px, float pz, ios::ReplayFrame& frame);
+    /// Copies the skin of a player (the local one or one of the entities) into `current.skins`, once per player name.
+    bool captureSkin(SDK::Actor* player, std::wstring const& name);
+    void captureSkins(SDK::Actor* localPlayer);
     void onLeave(class Event& ev);
     bool saveCurrent();
 
@@ -82,6 +87,11 @@ private:
     mutable std::recursive_mutex mutex;
     std::atomic_bool stoppedByError { false };
     bool entitiesFaulted = false;
+    bool skinsFaulted = false;
+    std::unordered_set<uint32_t> knownTypes;                                  // entity type ids that have a name in `current`
+    std::unordered_map<std::wstring, int> skinAttempts;                        // player name -> tries (-1 = stored)
+    std::vector<std::pair<SDK::Actor*, std::wstring>> pendingSkins;            // players seen this tick whose skin is not stored yet
+    std::chrono::steady_clock::time_point nextSkinTry;
     bool recording = false;
     std::chrono::steady_clock::time_point startTime;
     ios::ReplayClip current;

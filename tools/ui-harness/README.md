@@ -22,3 +22,10 @@ The harness also renders the HUD cards (Spotify "Now Playing", the Tab player li
 The replay **World** view has its own harness: `build_worldtest.bat` builds `out\worldtest.exe`, which renders a made-up world
 (terrain, lake, trees, house, glass, ice, lava, an add-on block) with the real textures to PNG files; `worldtest.exe --bench`
 times the ray caster. Scenes 25-27 of the main harness show the viewer with the Chase / POV / Free cameras.
+
+Since 1.5.0 `worldtest.exe` also writes lineups on a flat stage (`world_g_*` front, `world_h_*` back, `world_i_*` side,
+`world_j_*` / `world_k_*` the players close up, `world_l_*` / `world_m_*` single mobs): two made-up skins (`synth::makeSkin`:
+red cuff + cheek mark on the character's right, blue cuff on the left, so a mirrored model is obvious), the game's default skin
+and 12 vanilla mobs loaded at run time from the installed game. Environment: `MA4_EXTRA_PACKS` (semicolon list of pack folders,
+e.g. a made-up add-on to see its block texture), `MA4_DUMP_TYPE=<id>` (prints the cubes of that model and writes
+`dump_texture.png`, holes in magenta). Model loading takes about 2 s (13 s with a cold disk cache) on a worker thread in the game.

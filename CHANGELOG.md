@@ -3,6 +3,33 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.5.0] - 2026-12-07
+
+### Added
+- **Player skins in the replay World view.** The recorder now stores the skin of the recorded player and of every player
+  that comes near (64 x 64 / 64 x 32 / HD up to 512 px, classic or slim arms, run-length encoded; `.ma4replay` format
+  version 4, older files keep loading). The viewer draws the real 64 x 64 player model with it: head, body, arms, legs and
+  the second layer (hat / jacket / sleeves / trousers). A player whose skin was not read gets the game's own default Steve /
+  Alex skin (by name), the old 64 x 32 layout is converted.
+- **The game's own mob models and textures.** The recorder stores the identifier of every entity type that shows up
+  (`minecraft:pig`, an add-on's `myaddon:robot`); the viewer reads the model (`models\entity`, both the old and the new
+  geometry format, parent geometries, wool / outer layers), the client entity definition and the texture from the
+  installed game and from your packs, and draws the mob in its rest pose. Villager clothes (biome layer) are composed;
+  parts the game only shows sometimes (saddle, bridle, chests, hats) are left out. No model found: the coloured box as before.
+- **Add-on / custom blocks get their textures.** Beyond the vanilla packs the viewer now indexes the active resource packs
+  (`global_resource_packs.json`, they override vanilla), the other packs in all `resource_packs` /
+  `development_resource_packs` folders (they fill the gaps), the packs of your recent worlds and `$MA4_EXTRA_PACKS`;
+  behavior-pack blocks are matched through `minecraft:material_instances` and `terrain_texture.json`.
+- The harness `worldtest.exe` shows a lineup of players (two made-up skins and the default one) and 12 vanilla mobs from
+  the front, back and side; `MA4_EXTRA_PACKS` test pack: a made-up add-on block with its own texture.
+
+### Not possible / not verified
+- A real game-renderer replay is not possible from a client DLL (no shaders / lighting / block states / animations of the
+  game); this is still a CPU render of the recorded blocks. Server-only and encrypted packs that are not on disk cannot be
+  drawn. Custom block *geometry* is drawn as a cube.
+- Reading the skin / entity identifier from the running game uses the existing SDK offsets and could only be checked by
+  compiling; a mismatch switches that part off for the recording (guarded) and the viewer falls back to default skins / boxes.
+
 ## [1.4.0] - 2026-12-07
 
 ### Added

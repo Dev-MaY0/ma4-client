@@ -5,6 +5,7 @@
 #include "client/event/events/LeaveGameEvent.h"
 #include "client/event/events/TickEvent.h"
 #include "mc/common/world/actor/Actor.h"
+#include "mc/common/world/actor/player/Player.h"
 #include "mc/common/entity/component/ActorTypeComponent.h"
 #include "mc/common/entity/component/RuntimeIDComponent.h"
 #include "mc/common/world/Minecraft.h"
@@ -17,7 +18,8 @@
 
 namespace {
     constexpr uint32_t kMagic = 0x5052344Du; // "M4RP"
-    constexpr uint32_t kVersion = 3; // 2 = adds the terrain map section, 3 = adds the world (block) section
+    constexpr uint32_t kVersion = 4; // 2 = adds the terrain map section, 3 = adds the world (block) section,
+                                     // 4 = adds the entity type names and the player skins
     constexpr uint32_t kItemEntityType = 64;
 
     template<typename T>
@@ -138,6 +140,11 @@ bool ReplayStore::startRecording() {
     current.frames.reserve(4096);
     startTime = std::chrono::steady_clock::now();
     entitiesFaulted = false;
+    skinsFaulted = false;
+    knownTypes.clear();
+    skinAttempts.clear();
+    pendingSkins.clear();
+    nextSkinTry = {};
     recording = true;
     Logger::Info("Replay: recording started (entities: {}, map: {}, world: {})", config.recordEntities, config.recordTerrain,
                  config.recordWorld);
@@ -218,6 +225,7 @@ bool ReplayStore::sampleEntities(SDK::Level* level, SDK::Actor* lp, float px, fl
         float dist2;
         SDK::Actor* actor;
     };
+    pendingSkins.clear();
     std::vector<Candidate> nearby;
     for (auto* actor : level->getRuntimeActorList()) {
         if (!actor || actor == lp || !actor->stateVector) continue;
@@ -246,6 +254,18 @@ bool ReplayStore::sampleEntities(SDK::Level* level, SDK::Actor* lp, float px, fl
         e.id = runtimeId ? static_cast<uint32_t>(runtimeId->runtimeID & 0xFFFFFFFFull) : 0u;
         e.type = type->type;
         e.player = type->type == 319;
+        // the identifier of every entity type that shows up ("minecraft:pig", an add-on's "myaddon:robot"): the viewer
+        // looks the model and the texture up by it
+        if (!e.player && knownTypes.insert(e.type).second) {
+            std::string typeName = actor->getEntityTypeName();
+            if (auto lt = typeName.find('<'); lt != std::string::npos) typeName.resize(lt); // "minecraft:cow<event>" -> "minecraft:cow"
+            if (!typeName.empty() && typeName.find(':') == std::string::npos) {
+                std::string ns = actor->getEntityNamespace();
+                typeName = (ns.empty() ? std::string("minecraft") : ns) + ":" + typeName;
+            }
+            if (typeName.size() > 120) typeName.resize(120);
+            if (!typeName.empty()) current.entityTypes.emplace_back(e.type, std::move(typeName));
+        }
         e.x = p.x;
         e.y = p.y;
         e.z = p.z;
@@ -254,10 +274,99 @@ bool ReplayStore::sampleEntities(SDK::Level* level, SDK::Actor* lp, float px, fl
             std::wstring name = util::StrToWStr(actor->getNameTag());
             if (name.size() > 24) name.resize(24);
             e.name = std::move(name);
+            auto tries = skinAttempts.find(e.name);
+            if (!e.name.empty() && (tries == skinAttempts.end() || (tries->second >= 0 && tries->second < 3))) pendingSkins.emplace_back(actor, e.name);
         }
         fr.entities.push_back(std::move(e));
     }
     return true;
+}
+
+bool ReplayStore::captureSkin(SDK::Actor* actor, std::wstring const& name) {
+    auto* player = static_cast<SDK::Player*>(actor);
+    SDK::SerializedSkinRef* ref = player->getSkin();
+    if (!ref) return false;
+    SDK::SkinImage const* image = ref->getSkinImage();
+    if (!image || !image->hasRgbaBytes()) return false;
+    const uint32_t w = image->width, h = image->height;
+    // classic 64 x 32 / 64 x 64 and the HD multiples; capes, persona pieces and garbage are not stored
+    if (w < 32 || w > 512 || h < 16 || h > 512 || (w % 32) != 0 || (h % 16) != 0) return false;
+    const uint8_t* src = image->bytes.data();
+    if (!src) return false;
+
+    ios::ReplaySkin skin;
+    skin.name = name;
+    skin.width = static_cast<uint16_t>(w);
+    skin.height = static_cast<uint16_t>(h);
+    skin.px.resize(static_cast<size_t>(w) * h);
+    for (size_t i = 0; i < skin.px.size(); ++i) {
+        const uint8_t* p = src + i * 4;
+        skin.px[i] = (static_cast<uint32_t>(p[3]) << 24) | (static_cast<uint32_t>(p[0]) << 16) | (static_cast<uint32_t>(p[1]) << 8) | p[2];
+    }
+    // slim (3 pixel) arms leave the 4th column of the arm textures empty: the right arm's front is at x = 44..47 (64 wide)
+    if (h >= w) {
+        const uint32_t unit = w / 64u;
+        const uint32_t sx = 47u * unit + unit / 2u, sy = 20u * unit + unit / 2u;
+        if (sx < w && sy < h) skin.slim = (skin.px[static_cast<size_t>(sy) * w + sx] >> 24) < 16u;
+    }
+    for (auto& s : current.skins) {
+        if (s.name == name) {
+            s = std::move(skin);
+            return true;
+        }
+    }
+    if (current.skins.size() < 64) current.skins.push_back(std::move(skin));
+    return true;
+}
+
+void ReplayStore::captureSkins(SDK::Actor* localPlayer) {
+    // the recording player first (its name is the title of the first-person view), then the players around, a few per second
+    struct Job {
+        ReplayStore* self;
+        SDK::Actor* actor;
+        std::wstring const* name;
+        bool ok;
+    };
+    auto run = [&](SDK::Actor* actor, std::wstring const& name) {
+        Job job { this, actor, &name, false };
+        const bool fine = runGuarded(
+            [](void* p) {
+                auto* j = static_cast<Job*>(p);
+                j->ok = j->self->captureSkin(j->actor, *j->name);
+            },
+            &job);
+        if (!fine) {
+            skinsFaulted = true;
+            Logger::Warn("Replay: reading a player skin faulted - skins are not recorded any more in this recording");
+        }
+        auto& tries = skinAttempts[name];
+        if (job.ok) tries = -1;
+        else if (tries >= 0) ++tries;
+    };
+
+    if (current.selfName.empty() && localPlayer) {
+        std::string nm;
+        struct NameJob {
+            SDK::Actor* actor;
+            std::string* out;
+        } nj { localPlayer, &nm };
+        runGuarded([](void* p) { auto* j = static_cast<NameJob*>(p); *j->out = static_cast<SDK::Player*>(j->actor)->playerName; }, &nj);
+        if (nm.size() > 24) nm.resize(24);
+        current.selfName = util::StrToWStr(nm);
+    }
+    if (!current.selfName.empty() && !skinsFaulted) {
+        auto tries = skinAttempts.find(current.selfName);
+        if (tries == skinAttempts.end() || (tries->second >= 0 && tries->second < 3)) run(localPlayer, current.selfName);
+    }
+    int budget = 2;
+    for (auto& [actor, name] : pendingSkins) {
+        if (budget <= 0 || skinsFaulted) break;
+        auto tries = skinAttempts.find(name);
+        if (tries != skinAttempts.end() && (tries->second < 0 || tries->second >= 3)) continue;
+        run(actor, name);
+        --budget;
+    }
+    pendingSkins.clear();
 }
 
 void ReplayStore::tickImpl(Event&) {
@@ -305,6 +414,17 @@ void ReplayStore::tickImpl(Event&) {
             entitiesFaulted = true;
             fr.entities.clear();
             Logger::Warn("Replay: reading nearby entities faulted - entity recording is switched off for this recording");
+        }
+    }
+
+    // skins: a few attempts per second at most, and only while the recording is young or players come and go
+    if (config.recordEntities && !skinsFaulted) {
+        const auto nowSkin = std::chrono::steady_clock::now();
+        if (nowSkin >= nextSkinTry) {
+            nextSkinTry = nowSkin + std::chrono::milliseconds(400);
+            captureSkins(lp);
+        } else {
+            pendingSkins.clear(); // the pointers must not live longer than this tick
         }
     }
 
@@ -431,6 +551,48 @@ bool ReplayStore::saveCurrent() {
             i = j;
         }
         std::memcpy(buf.data() + countAt, &runs, sizeof(runs));
+    }
+
+    // entity type names + skins (version 4)
+    put<uint32_t>(buf, static_cast<uint32_t>(std::min<size_t>(current.entityTypes.size(), 4000)));
+    for (size_t i = 0; i < current.entityTypes.size() && i < 4000; ++i) {
+        put<uint32_t>(buf, current.entityTypes[i].first);
+        std::string nm = current.entityTypes[i].second;
+        if (nm.size() > 120) nm.resize(120);
+        put<uint8_t>(buf, static_cast<uint8_t>(nm.size()));
+        buf.insert(buf.end(), nm.begin(), nm.end());
+    }
+    {
+        std::string self = util::WStrToStr(current.selfName);
+        if (self.size() > 60) self.resize(60);
+        put<uint8_t>(buf, static_cast<uint8_t>(self.size()));
+        buf.insert(buf.end(), self.begin(), self.end());
+    }
+    put<uint32_t>(buf, static_cast<uint32_t>(std::min<size_t>(current.skins.size(), 64)));
+    for (size_t i = 0; i < current.skins.size() && i < 64; ++i) {
+        auto const& sk = current.skins[i];
+        std::string nm = util::WStrToStr(sk.name);
+        if (nm.size() > 60) nm.resize(60);
+        put<uint8_t>(buf, static_cast<uint8_t>(nm.size()));
+        buf.insert(buf.end(), nm.begin(), nm.end());
+        put<uint16_t>(buf, sk.width);
+        put<uint16_t>(buf, sk.height);
+        put<uint8_t>(buf, sk.slim ? 1 : 0);
+        // pixel runs: (count - 1 as u8, pixel as u32); skins are mostly flat colour and empty overlay areas
+        size_t at = 0;
+        const size_t total = sk.px.size();
+        const size_t runCountAt = buf.size();
+        put<uint32_t>(buf, 0u);
+        uint32_t runs = 0;
+        while (at < total) {
+            size_t j = at + 1;
+            while (j < total && j - at < 256 && sk.px[j] == sk.px[at]) ++j;
+            put<uint8_t>(buf, static_cast<uint8_t>(j - at - 1));
+            put<uint32_t>(buf, sk.px[at]);
+            ++runs;
+            at = j;
+        }
+        std::memcpy(buf.data() + runCountAt, &runs, sizeof(runs));
     }
 
     std::ofstream out(path, std::ios::binary);
@@ -592,7 +754,54 @@ std::shared_ptr<ios::ReplayClip> ReplayStore::load(uint64_t id) {
                 }
             }
             // a damaged world section must not cost the rest of the recording
-            if (!r.ok) clip->world.sections.clear();
+            if (!r.ok) {
+                clip->world.sections.clear();
+                r.ok = false;
+            }
+        }
+        if (version >= 4 && r.ok) {
+            const uint32_t typeCount = r.get<uint32_t>();
+            if (typeCount <= 4000u) {
+                for (uint32_t i = 0; i < typeCount && r.ok; ++i) {
+                    const uint32_t typeId = r.get<uint32_t>();
+                    const uint8_t n = r.get<uint8_t>();
+                    std::string nm = r.str(n);
+                    if (r.ok) clip->entityTypes.emplace_back(typeId, std::move(nm));
+                }
+                const uint8_t selfLen = r.get<uint8_t>();
+                clip->selfName = util::StrToWStr(r.str(selfLen));
+                const uint32_t skinCount = r.ok ? r.get<uint32_t>() : 0u;
+                for (uint32_t i = 0; i < skinCount && i < 64u && r.ok; ++i) {
+                    ios::ReplaySkin sk;
+                    const uint8_t n = r.get<uint8_t>();
+                    sk.name = util::StrToWStr(r.str(n));
+                    sk.width = r.get<uint16_t>();
+                    sk.height = r.get<uint16_t>();
+                    sk.slim = r.get<uint8_t>() != 0;
+                    const uint32_t runs = r.get<uint32_t>();
+                    const size_t total = static_cast<size_t>(sk.width) * sk.height;
+                    if (!r.ok || sk.width < 32 || sk.width > 512 || sk.height < 16 || sk.height > 512 || runs > total) {
+                        r.ok = false;
+                        break;
+                    }
+                    sk.px.reserve(total);
+                    for (uint32_t k = 0; k < runs && r.ok; ++k) {
+                        const size_t count = static_cast<size_t>(r.get<uint8_t>()) + 1u;
+                        const uint32_t px = r.get<uint32_t>();
+                        if (sk.px.size() + count > total) {
+                            r.ok = false;
+                            break;
+                        }
+                        sk.px.insert(sk.px.end(), count, px);
+                    }
+                    if (r.ok && sk.px.size() == total) clip->skins.push_back(std::move(sk));
+                }
+            }
+            // damaged skins are not worth losing the recording: the viewer falls back to a plain colour model
+            if (!r.ok) {
+                clip->skins.clear();
+                clip->entityTypes.clear();
+            }
         }
         if (clip->frames.size() < 2) return nullptr;
         return clip;

@@ -77,4 +77,54 @@ namespace ios {
     /// Same on a worker thread; `done` flips when the result is complete.
     std::shared_ptr<MaterialSet> buildMaterialsAsync(std::vector<ReplayWorldBlock> palette, std::filesystem::path packs = {});
 
+    // ---------------------------------------------------------------------------------------------- entity models
+    /// One box of a model, in the entity's frame: x is to the entity's left, y up, z forward, in blocks, feet at the origin.
+    /// `m` turns an offset from the centre into the box's own axes (rows = the box's axes in the entity frame).
+    struct WModelCube {
+        float c[3] {};
+        float h[3] {};
+        float m[9] { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+        // texture rectangle per face (+x, -x, +y, -y, +z, -z): u, v, du, dv in the model's texture grid; du / dv may be negative
+        float uv[6][4] {};
+    };
+
+    /// An image of any size, 0xAARRGGBB.
+    struct WImage {
+        int w = 0, h = 0;
+        std::vector<uint32_t> px;
+    };
+
+    struct WModel {
+        std::vector<WModelCube> cubes;
+        float texW = 64.f, texH = 32.f; // the grid the cubes' uv refer to
+        int32_t image = -1;             // ModelSet::images
+        float radius = 1.f, height = 2.f; // bounds around the feet (blocks)
+    };
+
+    struct ModelSet {
+        std::vector<WModel> models;
+        std::vector<WImage> images;
+        std::vector<std::pair<uint32_t, int32_t>> byType; // recorded type id -> model (sorted by id)
+        int32_t defaultSkin[2] { -1, -1 };                 // the game's own default skins (classic, slim) for players without one
+        std::atomic<bool> done { false };
+        int resolvedTypes = 0;
+
+        [[nodiscard]] int32_t modelFor(uint32_t type) const {
+            for (auto const& e : byType) {
+                if (e.first == type) return e.second;
+            }
+            return -1;
+        }
+    };
+
+    /// Models for the given entity types ("minecraft:pig" ...). Runs on a worker thread; `done` flips when complete.
+    std::shared_ptr<ModelSet> buildModelsAsync(std::vector<std::pair<uint32_t, std::string>> types, std::filesystem::path packs = {});
+    /// Same on the calling thread.
+    std::shared_ptr<ModelSet> buildModels(std::vector<std::pair<uint32_t, std::string>> const& types, std::filesystem::path packs = {});
+
+    /// The player model (classic or slim arms) for a skin laid out on a 64 x 64 grid (the same for every size of skin).
+    WModel buildPlayerModel(bool slim);
+    /// A skin as a 64-grid image: the old 64 x 32 layout gets its left arm / leg copied (mirrored) from the right ones.
+    WImage normalizeSkin(ReplaySkin const& skin);
+
 } // namespace ios

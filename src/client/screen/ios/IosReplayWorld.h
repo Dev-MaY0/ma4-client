@@ -8,8 +8,12 @@
 // and in the UI harness, needs no shaders and no second GPU device, and cannot disturb the game's renderer. It fills a
 // pixel buffer; the viewer page uploads that as a bitmap.
 //
+// Players are drawn with the skin that was recorded (the real 64 x 64 skin layout, second layers, slim arms), mobs with the
+// game's own model and texture (rest pose) when the viewer can find them in the installed game / the user's packs; what has
+// no model is drawn as a coloured box.
+//
 // What it is not: the game's renderer. Block states (stair direction, slab half, door / log orientation) are not part of
-// the recording, so those blocks are approximated; lighting is a simple "open sky" estimate; entities are boxes.
+// the recording, so those blocks are approximated; lighting is a simple "open sky" estimate; models are not animated.
 
 #include "IosReplay.h"
 #include "IosReplay3D.h"
@@ -27,6 +31,8 @@ namespace ios {
         uint32_t color = 0xFFB0B0B0u;    // body colour (players: shirt)
         bool player = false;
         bool hidden = false;             // the camera is inside it
+        WModel const* model = nullptr;   // the textured model (owned by the scene / the model set), null: a coloured box
+        WImage const* image = nullptr;   // its texture
     };
 
     class WorldScene {
@@ -35,6 +41,13 @@ namespace ios {
         void build(ReplayWorld const& world);
         /// Textures and shapes for the palette (null: flat colours). Call again when the loader finishes.
         void setMaterials(std::shared_ptr<MaterialSet const> set);
+        /// Entity models / the game's default skins (null: boxes). Only hand over a finished set (`done`).
+        void setModels(std::shared_ptr<ModelSet const> set) { models_ = std::move(set); }
+        /// The skins of the recording; players are matched by name.
+        void setSkins(std::vector<ReplaySkin> const& skins);
+        /// Picks the model + texture for an entity: a player's own skin (else the game's default one), a mob's model by its type.
+        void assignModel(WorldEntityDraw& e, uint32_t type, std::wstring const& playerName) const;
+        [[nodiscard]] bool hasModels() const { return models_ != nullptr; }
 
         [[nodiscard]] bool empty() const { return secs_.empty(); }
         [[nodiscard]] bool textured() const { return textured_; }
@@ -104,6 +117,12 @@ namespace ios {
         std::vector<uint8_t> blocksLight_;
         std::shared_ptr<MaterialSet const> set_;
         bool textured_ = false;
+
+        std::shared_ptr<ModelSet const> models_;
+        std::vector<WImage> skinImgs_;
+        std::vector<uint8_t> skinSlim_;
+        std::vector<std::wstring> skinNames_;
+        WModel playerModel_[2];
     };
 
     struct WorldProj {

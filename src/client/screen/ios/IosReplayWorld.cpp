@@ -671,7 +671,135 @@ namespace ios {
             default: return e.color;
             }
         }
+
+        struct ModelHit {
+            float t = kInf;
+            uint32_t color = 0;
+            float shade = 1.f;
+        };
+
+        /// Nearest textured hit of a ray (in the entity's frame) with the cubes of a model. Texels that are mostly transparent
+        /// (the second skin layer, leaves of a model ...) are skipped, so the cube behind shows.
+        bool hitModel(WModel const& model, WImage const& img, const float lo[3], const float ld[3], float tMax, ModelHit& out) {
+            const float sx = static_cast<float>(img.w) / model.texW, sy = static_cast<float>(img.h) / model.texH;
+            bool any = false;
+            float best = tMax;
+            for (auto const& c : model.cubes) {
+                const float rel[3] = { lo[0] - c.c[0], lo[1] - c.c[1], lo[2] - c.c[2] };
+                float oc[3], dc[3];
+                for (int k = 0; k < 3; ++k) {
+                    oc[k] = c.m[k * 3] * rel[0] + c.m[k * 3 + 1] * rel[1] + c.m[k * 3 + 2] * rel[2];
+                    dc[k] = c.m[k * 3] * ld[0] + c.m[k * 3 + 1] * ld[1] + c.m[k * 3 + 2] * ld[2];
+                }
+                float t0 = -kInf, t1 = kInf;
+                int ax = -1;
+                bool miss = false;
+                for (int k = 0; k < 3; ++k) {
+                    if (std::fabs(dc[k]) < 1.0e-9f) {
+                        if (std::fabs(oc[k]) > c.h[k]) {
+                            miss = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    const float inv = 1.f / dc[k];
+                    float ta = (-c.h[k] - oc[k]) * inv, tb = (c.h[k] - oc[k]) * inv;
+                    if (ta > tb) std::swap(ta, tb);
+                    if (ta > t0) {
+                        t0 = ta;
+                        ax = k;
+                    }
+                    if (tb < t1) t1 = tb;
+                    if (t0 > t1) {
+                        miss = true;
+                        break;
+                    }
+                }
+                if (miss || ax < 0 || t0 < 0.f || t0 >= best) continue;
+                const float p[3] = { oc[0] + dc[0] * t0, oc[1] + dc[1] * t0, oc[2] + dc[2] * t0 };
+                const int outward = dc[ax] > 0.f ? -1 : 1;
+                const int face = ax * 2 + (outward > 0 ? 0 : 1); // +x -x +y -y +z -z
+                const float tx = c.h[0] > 0.f ? clamp01((p[0] + c.h[0]) / (2.f * c.h[0])) : 0.5f;
+                const float ty = c.h[1] > 0.f ? clamp01((p[1] + c.h[1]) / (2.f * c.h[1])) : 0.5f;
+                const float tz = c.h[2] > 0.f ? clamp01((p[2] + c.h[2]) / (2.f * c.h[2])) : 0.5f;
+                float a, b;
+                switch (face) {
+                case 0: a = 1.f - tz; b = 1.f - ty; break; // +x: the entity's left side, seen from outside the back is on the right
+                case 1: a = tz; b = 1.f - ty; break;       // -x: the entity's right side, the front is on the right
+                case 2: a = tx; b = tz; break;             // +y: the front is at the bottom of the picture
+                case 3: a = tx; b = 1.f - tz; break;
+                case 4: a = tx; b = 1.f - ty; break;       // +z: the front
+                default: a = 1.f - tx; b = 1.f - ty; break; // -z: the back
+                }
+                const float* r = c.uv[face];
+                if (r[2] == 0.f && r[3] == 0.f) continue;
+                const float u = (r[0] + a * r[2]) * sx, v = (r[1] + b * r[3]) * sy;
+                const int ix = std::clamp(static_cast<int>(std::floor(u)), 0, img.w - 1);
+                const int iy = std::clamp(static_cast<int>(std::floor(v)), 0, img.h - 1);
+                const uint32_t col = img.px[static_cast<size_t>(iy) * static_cast<size_t>(img.w) + static_cast<size_t>(ix)];
+                if ((col >> 24) < 128u) continue;
+                // the face normal in the entity's frame: the box axis `ax` is row `ax` of m
+                const float n[3] = { outward * c.m[ax * 3], outward * c.m[ax * 3 + 1], outward * c.m[ax * 3 + 2] };
+                best = t0;
+                out.t = t0;
+                out.color = col;
+                out.shade = n[0] * n[0] * 0.62f + n[2] * n[2] * 0.8f + n[1] * n[1] * (n[1] > 0.f ? 1.f : 0.5f);
+                any = true;
+            }
+            return any;
+        }
     } // namespace
+
+    void WorldScene::setSkins(std::vector<ReplaySkin> const& skins) {
+        skinImgs_.clear();
+        skinSlim_.clear();
+        skinNames_.clear();
+        for (auto const& sk : skins) {
+            WImage img = normalizeSkin(sk);
+            if (img.w <= 0) continue;
+            skinImgs_.push_back(std::move(img));
+            skinSlim_.push_back(sk.slim ? 1 : 0);
+            skinNames_.push_back(sk.name);
+        }
+        if (playerModel_[0].cubes.empty()) {
+            playerModel_[0] = buildPlayerModel(false);
+            playerModel_[1] = buildPlayerModel(true);
+        }
+    }
+
+    void WorldScene::assignModel(WorldEntityDraw& e, uint32_t type, std::wstring const& playerName) const {
+        e.model = nullptr;
+        e.image = nullptr;
+        if (e.player) {
+            if (playerModel_[0].cubes.empty()) return;
+            for (size_t i = 0; i < skinNames_.size(); ++i) {
+                if (skinNames_[i] == playerName) {
+                    e.model = &playerModel_[skinSlim_[i] ? 1 : 0];
+                    e.image = &skinImgs_[i];
+                    return;
+                }
+            }
+            // no recorded skin: the game's own default one (the same pick for the same name)
+            if (models_) {
+                uint32_t h = 2166136261u;
+                for (wchar_t ch : playerName) h = (h ^ static_cast<uint32_t>(ch)) * 16777619u;
+                int which = (h & 1u) ? 1 : 0;
+                if (models_->defaultSkin[which] < 0) which = 1 - which;
+                if (models_->defaultSkin[which] >= 0 && static_cast<size_t>(models_->defaultSkin[which]) < models_->images.size()) {
+                    e.model = &playerModel_[which];
+                    e.image = &models_->images[static_cast<size_t>(models_->defaultSkin[which])];
+                }
+            }
+            return;
+        }
+        if (!models_) return;
+        const int32_t mi = models_->modelFor(type);
+        if (mi < 0 || static_cast<size_t>(mi) >= models_->models.size()) return;
+        WModel const& m = models_->models[static_cast<size_t>(mi)];
+        if (m.image < 0 || static_cast<size_t>(m.image) >= models_->images.size()) return;
+        e.model = &m;
+        e.image = &models_->images[static_cast<size_t>(m.image)];
+    }
 
     void WorldScene::render(Cam3D const& cam, Image3D& img, float maxDist, std::vector<WorldEntityDraw> const& entities, bool night) const {
         const int W = img.w, H = img.h;
@@ -705,13 +833,15 @@ namespace ios {
             }
         });
 
-        // ---- entities: boxes drawn into the same picture with the depth buffer
+        // ---- entities: drawn into the same picture with the depth buffer (textured models, else coloured boxes)
         for (auto const& e : entities) {
             if (e.hidden) continue;
-            const float cxw = e.x, cyw = e.y + 0.9f, czw = e.z;
+            const bool textured = e.model && e.image && e.image->w > 0 && !e.model->cubes.empty();
+            const float mh = textured ? e.model->height : 1.8f;
+            const float cxw = e.x, cyw = e.y + (textured ? mh * 0.5f : 0.9f), czw = e.z;
             WorldProj pc = projectWorld(cam, W, H, cxw, cyw, czw);
             if (!pc.ok) continue;
-            const float radius = e.player ? 1.35f : 1.0f;
+            const float radius = textured ? std::max(e.model->radius, mh * 0.5f) * 1.15f + 0.1f : (e.player ? 1.35f : 1.0f);
             const float half = radius / pc.depth * B.focal * 1.05f;
             const int x0 = std::max(0, static_cast<int>(std::floor(pc.x - half))), x1 = std::min(W - 1, static_cast<int>(std::ceil(pc.x + half)));
             const int y0 = std::max(0, static_cast<int>(std::floor(pc.y - half))), y1 = std::min(H - 1, static_cast<int>(std::ceil(pc.y + half)));
@@ -727,6 +857,8 @@ namespace ios {
             // camera in the entity's frame
             const float ox = cam.x - e.x, oy = cam.y - e.y, oz = cam.z - e.z;
             const float lo[3] = { ox * erx + oz * erz, oy, ox * ffx + oz * ffz };
+            // the model frame: x to the entity's left, y up, z forward
+            const float lom[3] = { -lo[0], lo[1], lo[2] };
 
             std::vector<int> rowsE;
             for (int y = y0; y <= y1; ++y) rowsE.push_back(y);
@@ -736,29 +868,40 @@ namespace ios {
                     const float sx = ((static_cast<float>(x) + 0.5f) - B.cx) / B.focal;
                     const float dx = B.fx + B.rx * sx + B.ux * sy, dy = B.fy + B.uy * sy, dz = B.fz + B.rz * sx + B.uz * sy;
                     const float ld[3] = { dx * erx + dz * erz, dy, dx * ffx + dz * ffz };
-                    float inv[3];
-                    for (int a = 0; a < 3; ++a) inv[a] = ld[a] == 0.f ? kInf : 1.f / ld[a];
-                    float best = kInf;
-                    int bi = -1, bax = 0;
-                    for (int i = 0; i < nBoxes; ++i) {
-                        EBox const& b = boxes[i];
-                        const float bmn[3] = { b.x0, b.y0, b.z0 }, bmx[3] = { b.x1, b.y1, b.z1 };
-                        float te;
-                        int ax;
-                        if (hitBox(lo, ld, inv, bmn, bmx, te, ax) && te < best) {
-                            best = te;
-                            bi = i;
-                            bax = ax;
-                        }
-                    }
-                    if (bi < 0) continue;
                     const size_t pi = static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x);
-                    if (best >= img.depth[pi] || best > maxDist) continue;
-                    EBox const& b = boxes[bi];
-                    const float hx = lo[0] + ld[0] * best, hy = lo[1] + ld[1] * best, hz = lo[2] + ld[2] * best;
-                    const int sign = ld[bax] > 0.f ? -1 : 1;
-                    const uint32_t c = entityColor(b, e, hx, hy, hz, bax, sign);
-                    const float shade = (bax == 1 ? (sign > 0 ? 1.f : 0.5f) : (bax == 2 ? 0.8f : 0.62f)) * (0.55f + 0.45f * lt);
+                    float best = kInf;
+                    uint32_t c = 0;
+                    float shade = 1.f;
+                    if (textured) {
+                        const float ldm[3] = { -ld[0], ld[1], ld[2] };
+                        ModelHit mhit;
+                        if (!hitModel(*e.model, *e.image, lom, ldm, std::min(img.depth[pi], maxDist), mhit)) continue;
+                        best = mhit.t;
+                        c = mhit.color;
+                        shade = mhit.shade * (0.55f + 0.45f * lt);
+                    } else {
+                        float inv[3];
+                        for (int a = 0; a < 3; ++a) inv[a] = ld[a] == 0.f ? kInf : 1.f / ld[a];
+                        int bi = -1, bax = 0;
+                        for (int i = 0; i < nBoxes; ++i) {
+                            EBox const& b = boxes[i];
+                            const float bmn[3] = { b.x0, b.y0, b.z0 }, bmx[3] = { b.x1, b.y1, b.z1 };
+                            float te;
+                            int ax;
+                            if (hitBox(lo, ld, inv, bmn, bmx, te, ax) && te < best) {
+                                best = te;
+                                bi = i;
+                                bax = ax;
+                            }
+                        }
+                        if (bi < 0) continue;
+                        if (best >= img.depth[pi] || best > maxDist) continue;
+                        EBox const& b = boxes[bi];
+                        const float hx = lo[0] + ld[0] * best, hy = lo[1] + ld[1] * best, hz = lo[2] + ld[2] * best;
+                        const int sign = ld[bax] > 0.f ? -1 : 1;
+                        c = entityColor(b, e, hx, hy, hz, bax, sign);
+                        shade = (bax == 1 ? (sign > 0 ? 1.f : 0.5f) : (bax == 2 ? 0.8f : 0.62f)) * (0.55f + 0.45f * lt);
+                    }
                     float f = clamp01((best - tr.fogStart) / (tr.fogEnd - tr.fogStart));
                     f *= f;
                     auto mix = [&](int sh, float sky) {
