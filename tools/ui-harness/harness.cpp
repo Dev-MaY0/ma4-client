@@ -334,7 +334,7 @@ static void buildFrame(Frame& f, Env& e, bool hudPreview) {
     f.replay.openInMinecraft = [](std::shared_ptr<ios::ReplayClip>) {};
     f.replay.playInMinecraft = [](std::shared_ptr<ios::ReplayClip>) {};
     f.replay.openStatus = L"Restarting Minecraft into the replay. This takes about half a minute.";
-    f.version = L"v1.9.0";
+    f.version = L"v1.10.0";
     f.str.appName = L"ma4";
     f.logo = e.logo.Get();
     struct M {

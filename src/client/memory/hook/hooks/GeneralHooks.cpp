@@ -2,6 +2,7 @@
 #include "GeneralHooks.h"
 #include "client/Ma4.h"
 #include "client/misc/ClientMessageQueue.h"
+#include "client/misc/PacketProbe.h"
 #include "client/feature/command/commandmanager.h"
 #include "client/event/Eventing.h"
 #include "client/script/PluginManager.h"
@@ -43,6 +44,7 @@ namespace {
 }
 
 void GenericHooks::MultiPlayerLevel__subTick(SDK::Level* level) {
+    PacketProbe::onTick(level);
     TickEvent ev(level);
     Ma4::getEventing().dispatch(ev);
     Ma4::getClientMessageQueue().doPrint(100);

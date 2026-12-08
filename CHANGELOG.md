@@ -3,6 +3,32 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.10.0] - 2026-12-08
+
+### Added
+- **Packet replay: the recording is played back by Minecraft itself.** The custom replay server cannot work any more on
+  1.26.65 (NetherNet), so the replay now goes through the game's own client network stack: while you play, ma4 keeps a
+  mirror of the world packets (chunks / sub chunks, player list, live entities) and a recording stores that snapshot plus
+  the stream that follows (entities appearing / moving / animating, block changes, effects, time, ...) and your own pose
+  every 50 ms (`.ma4pkt` next to the `.ma4replay`, XPRESS-compressed). Playing it injects the packets through the game's
+  own packet dispatcher, so the real renderer shows the real chunks, mob models, skins and animations - no export, no
+  stand-in blocks. Entity ids are shifted so recorded entities never collide with the local player's world.
+- **Replay controls in the menu and on the keyboard.** The Replay page shows a card while a packet replay plays: seek bar,
+  play / pause, -10 s / +10 s, speed 0.5x - 4x, "follow the recorder" camera and stop. In the world: **P** pause / play,
+  **Left / Right** -/+ 10 s, **Up / Down** speed x2 / :2, **F** follow the recorder. Seeking back restarts from the snapshot
+  (the replayed entities are removed and added again; the chunks stay).
+- **Play now works for packet recordings.** The list marks them (`packet`), "Play now" writes an empty `Ma4Replay` world,
+  restarts the game into it and the replay starts by itself (a pending request file that only the *next* game consumes).
+- Developer helper (needs `%LOCALAPPDATA%\ma4\probe.flag`, off by default): `probe.cmd` commands to capture / save / inject
+  packets and to start / seek a packet replay.
+
+### Fixed
+- Terrain did not appear when a packet replay started: LevelChunk and SubChunk packets are now injected in order with a
+  pause between them (96 packets per tick), the local server's own chunk / sub chunk / movement-correction packets are
+  dropped during the replay, and the camera is moved to the recorder's start pose.
+- Restarting or seeking back made distant chunks and mobs disappear: re-injecting chunks the client already holds leaves
+  holes, so only the entities are added again.
+
 ## [1.9.0] - 2026-12-08
 
 ### Added

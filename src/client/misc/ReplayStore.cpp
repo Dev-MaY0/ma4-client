@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "ReplayStore.h"
 #include "ReplayFile.h"
+#include "PacketReplay.h"
 #include "client/Ma4.h"
 #include "client/screen/ios/IosUi.h"
 #include "client/event/events/LeaveGameEvent.h"
@@ -110,6 +111,7 @@ bool ReplayStore::startRecording() {
     pendingSkins.clear();
     nextSkinTry = {};
     recording = true;
+    PacketReplay::beginRecording();
     Logger::Info("Replay: recording started (entities: {}, map: {}, world: {})", config.recordEntities, config.recordTerrain,
                  config.recordWorld);
     return true;
@@ -119,7 +121,9 @@ void ReplayStore::stopRecording(bool save) {
     std::lock_guard lock(mutex);
     if (!recording) return;
     recording = false;
+    bool packetsHandled = false;
     if (save && current.frames.size() >= 2) {
+        packetsHandled = true; // saveCurrent() hands the packet recording its file
         current.duration = current.frames.back().t;
         current.terrain = terrainRec.snapshot();
         if (config.recordWorld) current.world = worldRec.snapshot();
@@ -128,6 +132,7 @@ void ReplayStore::stopRecording(bool save) {
         }
         listDirty = true;
     }
+    if (!packetsHandled) PacketReplay::endRecording({}, false);
     current = ios::ReplayClip {};
     terrainRec.reset();
     worldRec.reset();
@@ -463,7 +468,9 @@ bool ReplayStore::saveCurrent() {
     std::strftime(name, sizeof(name), "ma4-replay-%Y%m%d-%H%M%S.ma4replay", &tmv);
     auto path = directory() / name;
 
-    return replayfile::save(path, current);
+    const bool ok = replayfile::save(path, current);
+    PacketReplay::endRecording(PacketReplay::packetFileFor(path), ok);
+    return ok;
 }
 
 std::vector<ios::ReplayEntry> const& ReplayStore::list() {
@@ -493,6 +500,7 @@ std::vector<ios::ReplayEntry> const& ReplayStore::list() {
         replayfile::readHeader(p, duration, markers);
         std::wstring sub = niceDuration(duration) + L"  \u00B7  " + niceSize(std::filesystem::file_size(p, ec));
         if (markers > 0) sub += L"  \u00B7  \u2691 " + std::to_wstring(markers);
+        if (std::filesystem::exists(PacketReplay::packetFileFor(p), ec)) sub += L"  \u00B7  \u25B6 \u30D1\u30B1\u30C3\u30C8";
         e.subtitle = sub;
         cachedList.push_back(e);
         files.push_back({ e.id, p });
@@ -503,7 +511,11 @@ std::vector<ios::ReplayEntry> const& ReplayStore::list() {
 std::shared_ptr<ios::ReplayClip> ReplayStore::load(uint64_t id) {
     list();
     for (auto const& f : files) {
-        if (f.id == id) return replayfile::load(f.path);
+        if (f.id == id) {
+            auto clip = replayfile::load(f.path);
+            if (clip) clip->sourceFile = f.path.wstring();
+            return clip;
+        }
     }
     return nullptr;
 }
@@ -514,6 +526,7 @@ void ReplayStore::remove(uint64_t id) {
         if (f.id == id) {
             std::error_code ec;
             std::filesystem::remove(f.path, ec);
+            std::filesystem::remove(PacketReplay::packetFileFor(f.path), ec);
             break;
         }
     }

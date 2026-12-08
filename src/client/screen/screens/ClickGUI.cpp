@@ -19,6 +19,7 @@
 #include "client/screen/ios/IosBridge.h"
 #include "util/Logger.h"
 #include "client/misc/ReplayStore.h"
+#include "client/misc/PacketReplay.h"
 #include "client/misc/ReplayWorldExport.h"
 #include "client/misc/OpenWorldRequest.h"
 
@@ -424,6 +425,24 @@ void ClickGUI::fillReplay(ios::Frame& f) {
         std::lock_guard<std::mutex> lock(replayOpen->m);
         f.replay.openStatus = replayOpen->status;
         f.replay.openFailed = replayOpen->failed;
+    }    {
+        auto st = PacketReplay::status();
+        auto& pb = f.replay.packet;
+        pb.active = st.active;
+        pb.loading = st.loading;
+        pb.playing = st.playing;
+        pb.follow = st.followSelf;
+        pb.hasSelf = st.hasSelf;
+        pb.time = st.time;
+        pb.duration = st.duration;
+        pb.speed = st.speed;
+        pb.name = st.name;
+        pb.setPlaying = [](bool p) { PacketReplay::setPlaying(p); };
+        pb.setSpeed = [](float v) { PacketReplay::setSpeed(v); };
+        pb.seek = [](double v) { PacketReplay::seek(v); };
+        pb.skip = [](double v) { PacketReplay::skip(v); };
+        pb.setFollow = [](bool v) { PacketReplay::setFollowSelf(v); };
+        pb.stop = []() { PacketReplay::stop(); };
     }
 }
 
@@ -444,9 +463,34 @@ void ClickGUI::startReplayOpen(std::shared_ptr<ios::ReplayClip> clip, bool joinA
         try {
             namespace fs = std::filesystem;
             const fs::path worlds = replayexport::activeWorldsDir();
+            std::error_code pktEc;
+            const fs::path pktFile = clip->sourceFile.empty() ? fs::path() : PacketReplay::packetFileFor(fs::path(clip->sourceFile));
             if (worlds.empty()) {
                 status = LocalizeString::get("client.ui.replay.openNoFolder");
                 failed = true;
+            } else if (joinAfter && !pktFile.empty() && fs::exists(pktFile, pktEc)) {
+                // packet recording: an empty world is enough, the replayed packets bring terrain, mobs and players
+                replayexport::Options opt;
+                opt.folderName = L"Ma4Replay";
+                opt.playback = false;
+                opt.playerSkins = false;
+                opt.spawnFromClip = false;
+                ios::ReplayClip nothing;
+                auto res = replayexport::writeWorld(nothing, worlds, opt);
+                if (!res.ok) {
+                    status = replaceAll(LocalizeString::get("client.ui.replay.openFailed"), L"{}",
+                                        std::wstring(res.error.begin(), res.error.end()));
+                    failed = true;
+                } else {
+                    PacketReplay::writePending(pktFile);
+                    state->createdThisSession = true;
+                    failed = !requestGameRestart(
+                        [state](std::wstring const& text) {
+                            std::lock_guard<std::mutex> lock(state->m);
+                            state->status = text;
+                        },
+                        opt.folderName, status);
+                }
             } else {
                 replayexport::Options opt;
                 opt.folderName = L"Ma4Replay";

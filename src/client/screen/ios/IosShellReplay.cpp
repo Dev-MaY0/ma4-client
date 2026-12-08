@@ -18,11 +18,96 @@ namespace ios {
         }
     } // namespace
 
+
+    namespace {
+        // Controls of a packet replay that is playing inside the real game: seek bar, transport, speed, camera, stop.
+        float drawPacketCard(Ui& ui, Frame& f, float x, float y, float w, bool interactive) {
+            auto S = [&](float v) { return ui.S(v); };
+            const Palette& pal = ui.pal;
+            auto& pb = f.replay.packet;
+            const bool active = pb.active;
+            const float h = active ? S(188.f) : S(76.f);
+            Rect card(x, y, x + w, y + h);
+            drawCard(ui, card);
+            ui.beginCard(card, S(kGroupR));
+
+            Rect tile(card.left + S(16.f), card.top + S(16.f), card.left + S(16.f) + S(44.f), card.top + S(16.f) + S(44.f));
+            ui.iconTile(tile, pal.indigo, active && pb.playing ? Glyph::Play : Glyph::Pause);
+            std::wstring title = active ? pb.name : L"\u8AAD\u307F\u8FBC\u307F\u4E2D...";
+            wchar_t spd[24];
+            swprintf(spd, 24, L"%g\u00D7", pb.speed);
+            std::wstring sub = active ? mmss(pb.time) + L" / " + mmss(pb.duration) + L"  \u00B7  " + spd
+                                      : L"\u30D1\u30B1\u30C3\u30C8\u30EA\u30D7\u30EC\u30A4";
+            ui.text(Rect(tile.right + S(14.f), card.top + S(16.f), card.right - S(16.f), card.top + S(38.f)), title,
+                    TextStyle(Font::Semibold, S(18.f), pal.label, HAlign::Leading, VAlign::Center));
+            ui.text(Rect(tile.right + S(14.f), card.top + S(40.f), card.right - S(16.f), card.top + S(60.f)), sub,
+                    TextStyle(Font::Regular, S(14.f), pal.secondaryLabel, HAlign::Leading, VAlign::Center));
+            if (!active) {
+                ui.endCard();
+                return h;
+            }
+
+            // seek bar
+            {
+                Rect track(card.left + S(20.f), card.top + S(76.f) - S(2.f), card.right - S(20.f), card.top + S(76.f) + S(2.f));
+                float v = std::min(pb.time, std::max(pb.duration, 0.1f));
+                if (ui.slider(Ui::hashId("pk.seek"), track, v, 0.f, std::max(pb.duration, 0.1f), 0.1f) && pb.seek) {
+                    pb.seek(static_cast<double>(v));
+                }
+            }
+
+            // transport + speed
+            const float ry = card.top + S(96.f);
+            const float bh = S(34.f);
+            float bx = card.left + S(16.f);
+            auto btn = [&](const char* key, std::wstring const& label, float bw) {
+                Rect r(bx, ry, bx + bw, ry + bh);
+                bx += bw + S(8.f);
+                return ui.button(Ui::hashId(key), r, label, ButtonKind::Tinted, 15.f, interactive);
+            };
+            if (btn("pk.back", L"\u221210\u79D2", S(76.f)) && pb.skip) pb.skip(-10.0);
+            if (btn("pk.play", pb.playing ? L"\u4E00\u6642\u505C\u6B62" : L"\u518D\u751F", S(104.f)) && pb.setPlaying) pb.setPlaying(!pb.playing);
+            if (btn("pk.fwd", L"+10\u79D2", S(76.f)) && pb.skip) pb.skip(10.0);
+
+            {
+                const float speeds[4] = { 0.5f, 1.f, 2.f, 4.f };
+                int cur = 1;
+                float best = 1e9f;
+                for (int i = 0; i < 4; ++i) {
+                    float d = std::fabs(speeds[i] - pb.speed);
+                    if (d < best) {
+                        best = d;
+                        cur = i;
+                    }
+                }
+                Rect sr(card.right - S(16.f) - S(200.f), ry, card.right - S(16.f), ry + bh);
+                int sel = ui.segmented(Ui::hashId("pk.speed"), sr, { L"0.5\u00D7", L"1\u00D7", L"2\u00D7", L"4\u00D7" }, cur);
+                if (sel != cur && interactive && pb.setSpeed) pb.setSpeed(speeds[sel]);
+            }
+
+            // camera follow + stop
+            const float by = card.top + S(146.f);
+            ui.text(Rect(card.left + S(20.f), by, card.left + S(150.f), by + S(30.f)),
+                    L"\u8A18\u9332\u8005\u3092\u8FFD\u5F93",
+                    TextStyle(Font::Regular, S(15.f), pb.hasSelf ? pal.label : pal.tertiaryLabel, HAlign::Leading, VAlign::Center));
+            Rect sw(card.left + S(156.f), by + S(15.f) - S(kSwitchH * 0.5f), card.left + S(156.f) + S(kSwitchW), by + S(15.f) + S(kSwitchH * 0.5f));
+            bool follow = pb.follow;
+            if (ui.toggle(Ui::hashId("pk.follow"), sw, follow, interactive && pb.hasSelf) && pb.setFollow) pb.setFollow(follow);
+
+            Rect stopR(card.right - S(16.f) - S(96.f), by, card.right - S(16.f), by + S(32.f));
+            if (ui.button(Ui::hashId("pk.stop"), stopR, L"\u505C\u6B62", ButtonKind::Tinted, 15.f, interactive) && pb.stop) pb.stop();
+            ui.endCard();
+            return h;
+        }
+    } // namespace
+
     // ---------------------------------------------------------------------------------- recorder + list
     float Shell::drawReplayRoot(Ui& ui, Frame& f, float x, float y, float w, Rect const& view, bool interactive) {
         auto S = [&](float v) { return ui.S(v); };
         const Palette& pal = ui.pal;
         ReplayHost& rp = f.replay;
+
+        if (rp.packet.active || rp.packet.loading) y += drawPacketCard(ui, f, x, y, w, interactive) + S(22.f);
 
         // ---- recorder card
         const float rowH = S(84.f);

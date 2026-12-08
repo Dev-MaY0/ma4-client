@@ -99,6 +99,8 @@ namespace ios {
         /// Skins of the players that were around (and the recording player), version 4.
         std::vector<ReplaySkin> skins;
         std::wstring selfName; // the recording player's name (its skin is in `skins`)
+        /// The ".ma4replay" file this clip was read from (empty for synthetic clips); a ".ma4pkt" packet recording may sit next to it.
+        std::wstring sourceFile;
     };
 
     struct ReplayEntry {
@@ -125,6 +127,25 @@ namespace ios {
         bool openBusy = false;
         std::wstring openStatus; // empty when there is nothing to say
         bool openFailed = false;
+
+        /// Packet replay (the recording is played inside the real game); the controls card shows while `active` or `loading`.
+        struct PacketPlayback {
+            bool active = false;
+            bool loading = false;
+            bool playing = false;
+            bool follow = false;
+            bool hasSelf = false;
+            float time = 0.f;
+            float duration = 0.f;
+            float speed = 1.f;
+            std::wstring name;
+            std::function<void(bool)> setPlaying;
+            std::function<void(float)> setSpeed;
+            std::function<void(double)> seek;
+            std::function<void(double)> skip;
+            std::function<void(bool)> setFollow;
+            std::function<void()> stop;
+        } packet;
     };
 
 } // namespace ios

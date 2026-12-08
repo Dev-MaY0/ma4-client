@@ -2,6 +2,7 @@
 #include "PacketHooks.h"
 #include "client/script/PluginManager.h"
 #include <mc/common/network/MinecraftPackets.h>
+#include "client/misc/PacketProbe.h"
 #include <limits>
 #include <type_traits>
 #include <unordered_map>
@@ -40,6 +41,8 @@ void PacketHooks::PacketHandlerDispatcherInstance_handle(void* instance, void* n
     if (!packet) return;
 
     auto packetId = packet->getID();
+    PacketProbe::onDispatch(static_cast<int>(packetId), instance, networkIdentifier, netEventCallback, packet.get());
+    if (PacketProbe::shouldDrop(static_cast<int>(packetId))) return;
     auto hook = PacketHookArray[static_cast<size_t>(static_cast<std::underlying_type_t<SDK::PacketID>>(packetId))];
     if (!hook && instance) {
         auto** vft = *reinterpret_cast<void***>(instance);
@@ -219,6 +222,32 @@ PacketHooks::PacketHooks() {
             PacketHookArray[i] = hookIt->second;
         }
     }
+
+    PacketProbe::install();
+}
+
+namespace {
+    // SEH only (no objects with destructors): calls the game's own handler for a packet.
+    bool safeDispatch(void* fn, void* instance, void* netId, void* cb, std::shared_ptr<SDK::Packet>& packet) {
+        __try {
+            reinterpret_cast<void (*)(void*, void*, void*, std::shared_ptr<SDK::Packet>&)>(fn)(instance, netId, cb, packet);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+}
+
+// Hands an already filled packet to the game's handler of its type (bypasses our own hook).
+bool PacketHooks_callDispatcher(int packetId, void* instanceHint, void* networkIdentifier, void* netEventCallback,
+                                std::shared_ptr<SDK::Packet>& packet) {
+    if (packetId < 1 || packetId >= static_cast<int>(PacketHookArray.size()) || !packet) return false;
+    auto hook = PacketHookArray[static_cast<size_t>(packetId)];
+    if (!hook) return false;
+    void* instance = instanceHint ? instanceHint : reinterpret_cast<void*>(packet->handler);
+    void* fn = hook->oFunc<void*>();
+    if (!fn || !instance) return false;
+    return safeDispatch(fn, instance, networkIdentifier, netEventCallback, packet);
 }
 
 void PacketHooks::initPacketSender(SDK::PacketSender* sender) {

@@ -77,6 +77,24 @@ CMake caches absolute paths: if this folder is moved / renamed, delete `out/` fi
   additive animations look / walk / pose in `kindClientJson`. Pack versions stay `[1, 0, 0]` (a per-export version made the
   game drop both packs on a cold start). Entities are tagged `ma4_replay` + a per-run id and stale ones are swept at start.
   The script body is ~13 KB inside one MSVC string literal (limit ~16380) - split it before adding more.
+- `src/client/misc/PacketProbe.*`, `PacketReplay.*` - **packet replay** (v1.10): the recording is played by the game itself.
+  `PacketProbe` hooks the `read` vtable slot of every packet class (ids 1..255; `Packet` vtable [1] getId, [5] write, [9]
+  read(Result*, ReadOnlyBinaryStream&, ctx); stream +0x28 data ptr, +0x30 size, +0x38 read pos), feeds the bytes to
+  `PacketReplay::onPacket` and can **inject** a packet: `injectRaw(id, bytes)` = createPacket + read from a fake stream
+  (copied from the template of a real one) + the original per-id `PacketHandlerDispatcherInstance_handle` called directly
+  (so our own drop filter does not see it). `PacketReplay` keeps an always-on mirror (chunk packets <=160 MB, player list,
+  latest SetTime, live entities by unique id with their AddActor bytes), snapshots it when a recording starts, stores the
+  stream of selected ids + self-pose pseudo packets (id 0xF001, 50 ms) and writes `<clip>.ma4pkt` (36-byte header "M4PK" +
+  XPRESS_HUFF records `[t u32][id u16][len u32][bytes]`, Cabinet.lib). Playback runs on the level tick (`onTick` from
+  `MultiPlayerLevel__subTick`): drops the local server's 0x3A / 0xAE / 0xA1, injects the snapshot (LevelChunk first, SubChunk
+  0xAE last, <=96 packets per tick; chunks are never re-injected into a world that already holds them - that leaves holes),
+  then the stream; entity ids are shifted by 0x10000000 (`remapIds`); play / pause / speed / seek / follow-camera commands
+  come through a mutex-protected queue (menu card in `IosShellReplay.cpp` `drawPacketCard`, keys P / arrows / F). `Play now`
+  = empty Ma4Replay world + `pending-replay.txt` (path, ms, writer pid: only the *next* game process consumes it) + restart.
+  Layouts of AddPlayer / Animate remaps are assumed from the protocol (not verified in game, no player data was recorded).
+  Dev commands exist only with `%LOCALAPPDATA%\ma4\probe.flag` (`probe.cmd`: stat, capon/capoff, save/load, tp, drop, rec,
+  pkplay <path>, pkstop, pkseek <s>). Packet ids seen on 1.26.65: 0x0A SetTime, 0x0B StartGame, 0x0D AddActor, 0x0E RemoveActor,
+  0x3A LevelChunk (sub-chunk request mode), 0x6F MoveActorDelta, 0xA1 CorrectPlayerMovePrediction, 0xAE SubChunk.
 - `src/client/misc/ReplayFile.*` - `.ma4replay` file I/O (format v5: per-frame `selfPose`, per-entity `pose`; reads v1-v4);
   `ReplayStore` only records. `ReplayBlockStandIn.h` maps server-only blocks to a vanilla look-alike for the export.
   Poses come from `Actor::getStatusFlag` (ids are Bedrock ActorFlags: 1 sneak, 2 riding, 3 sprint, 4 using item, 11 baby,
