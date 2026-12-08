@@ -1,5 +1,7 @@
 #include "OpenWorld.h"
 
+#include "client/misc/ReplayWorldExport.h"
+
 #include <shellapi.h>
 
 #include <chrono>
@@ -45,6 +47,25 @@ namespace openworld {
         if (std::filesystem::exists(path, ec) && std::filesystem::file_size(path, ec) > 256 * 1024) std::filesystem::remove(path, ec);
         std::ofstream out(path, std::ios::binary | std::ios::app);
         if (out) out << ma4req::utf8(full) << "\n";
+    }
+
+    void ensureReplayPlaceholder() {
+        try {
+            namespace fs = std::filesystem;
+            const fs::path worlds = replayexport::activeWorldsDir();
+            if (worlds.empty()) return;
+            std::error_code ec;
+            if (fs::exists(worlds / L"Ma4Replay", ec)) return;
+            ios::ReplayClip nothing; // no frames, no blocks, no entities: an empty world that the viewer refills later
+            replayexport::Options opt;
+            opt.folderName = L"Ma4Replay";
+            opt.levelName = L"Ma4 Replay";
+            auto res = replayexport::writeWorld(nothing, worlds, opt);
+            log(res.ok ? L"created the empty Ma4Replay world (so a replay can be written into it while the game runs)"
+                       : L"could not create the Ma4Replay placeholder world: " + std::wstring(res.error.begin(), res.error.end()));
+        } catch (...) {
+            log(L"could not create the Ma4Replay placeholder world (exception)");
+        }
     }
 
     bool run(ma4req::Request const& req, std::wstring const& configuredDll, std::atomic<bool> const* cancel,

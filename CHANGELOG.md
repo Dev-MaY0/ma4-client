@@ -3,6 +3,52 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.9.0] - 2026-12-08
+
+### Added
+- **Replay controls inside the world - no commands needed.** The replay world now hands out a **clock** (hotbar slot 8, named
+  "Replay controls"); using it opens a menu (Play / Pause, Restart, Skip back / forward 5 / 10 / 30 s, Speed 0.25x - 8x, Seek
+  to a time, Follow a player / Free camera). A HUD line in the action bar shows state, time / length, speed and the followed
+  player. The `/scriptevent ma4:...` commands still work (`menu`, `follow <track> [pov]` are new).
+- **Player animation.** Recorded players now walk (arm / leg swing scaled by the speed they actually moved), sneak, sprint,
+  swim / glide (lying) and ride (sitting); using an item raises the arm. The motion is precomputed in the exporter and
+  interpolated by the replay script, so a paused or seeked replay shows a frozen frame instead of a running animation.
+- **The recorder now stores the pose** of every player / mob and of yourself (replay file format v5, `ReplayFile.*` now owns
+  the file I/O): sneaking, sprinting, swimming, gliding, riding, baby, using an item.
+- **A Ma4Replay world exists before Minecraft starts.** Ma4 Launcher writes an empty `Ma4Replay` world into the active account
+  before it starts the game (`Ma4Launcher.exe --ensure-placeholder` does only that), so the game lists it from the start and
+  **Open in Minecraft** can fill it while the game runs: no restart, just open the world from Singleplayer.
+
+### Fixed
+- **Server-only blocks / items no longer show as the black-and-purple "unknown block".** Blocks that do not exist in the
+  vanilla palette (custom server blocks) are exported as a similar-looking vanilla stand-in; leaves / stairs / slabs keep
+  their recorded state; entities with a non-`minecraft:` type (server NPC / custom mobs) are skipped instead of spawning
+  broken entities.
+- **Player walk animation never played** and the content log filled with Molang errors ("called on an actor without a
+  property component"): the float entity properties (`ma4:walk`, `ma4:phase`) had integer defaults, which makes Bedrock drop
+  the whole property set. They are real floats now.
+- **Duplicated mobs / players after re-exporting.** The game saves the open world when it closes, which mixed old replay
+  entities into a fresh export. The script now tags its entities per run and sweeps stale ones when it starts.
+
+### Verified / not verified
+- Verified with the real Minecraft (without the DLL, worlds written by `worldexport.exe`): the replay controls menu (play /
+  pause, skip, speed, seek, follow camera) through `/scriptevent ma4:menu`, walking players with arm swing, no duplicated
+  entities, the content log without errors, a cold start straight into `Ma4Replay`, the empty placeholder world opening, and
+  rewriting `Ma4Replay` while the game sits in the world list followed by opening it (the replay plays).
+- **Not verified in the game** (needs the DLL injected): the recorder's pose flags (`Actor::getStatusFlag` numbers 1/2/3/4/11/
+  32/56 and `MoveInputComponent`), using the clock by a real right click (the menu was opened by command), lying / sitting
+  poses on a real recording, and `ReplayFile` reading old v1-v4 recordings in the DLL.
+- **Not done**: joining the world from the title screen with one click. Minecraft has no way to open a world from outside
+  while it runs (the `minecraft://?load=` link only works on a cold start), so the choices are **Open in Minecraft** (world
+  rewritten in place, then open it from Singleplayer) or **Play now** (restart into the world). Clicking through the title
+  screen from inside the game would need the DLL injected to be checked, so it is not shipped.
+- Known gaps of the replay world: held items and armor of other players, time of day / weather, block states other than
+  leaves / stairs / slabs, mob animations (mobs are teleported only), chests / signs, and deleting the world when you leave it.
+- On the test machine Minecraft shows "failed to load one or more resource or behavior packs" twice when a replay world
+  opens. It also appears for the empty placeholder world (which has no packs) and the content log has no error, so it does not
+  come from the replay packs (most likely from a pack installed on that machine). A per-export pack version was tried against
+  it and made the game drop both replay packs on a cold start, so the packs stay at version 1.0.0.
+
 ## [1.8.0] - 2026-12-07
 
 ### Added

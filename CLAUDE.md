@@ -69,8 +69,22 @@ CMake caches absolute paths: if this folder is moved / renamed, delete `out/` fi
   `ReplayWorldTemplate.h` is generated from a game-made world (level.dat + bookkeeping keys; see the comments in the
   file, do not hand edit). The world is always the fixed folder `Ma4Replay` (refilled in place, the game only lists
   folders that existed at start). Game independent; `tools/ui-harness/worldexport.exe` writes one from a synthetic clip.
-  `ClickGUI::startReplayOpen` runs it on a worker thread. Playback controls: `/scriptevent ma4:pause|play|toggle|restart|
-  seek <s>|skip <s>|speed <x>`.
+  `ClickGUI::startReplayOpen` runs it on a worker thread. Playback controls: a clock item (hotbar slot 8) opens an
+  `@minecraft/server-ui` menu (play/pause, skip, speed, seek, follow camera), or `/scriptevent ma4:pause|play|toggle|restart|
+  seek <s>|skip <s>|speed <x>|menu|follow <track> [pov]`. Player animation: the exporter precomputes walk amplitude / phase /
+  pose per sample (`Sample`), the script interpolates them into the entity properties `ma4:walk` / `ma4:phase` (**float
+  defaults must be written `0.0`**, an integer default makes the game drop the whole property set) and `ma4:pose` / `ma4:use`;
+  additive animations look / walk / pose in `kindClientJson`. Pack versions stay `[1, 0, 0]` (a per-export version made the
+  game drop both packs on a cold start). Entities are tagged `ma4_replay` + a per-run id and stale ones are swept at start.
+  The script body is ~13 KB inside one MSVC string literal (limit ~16380) - split it before adding more.
+- `src/client/misc/ReplayFile.*` - `.ma4replay` file I/O (format v5: per-frame `selfPose`, per-entity `pose`; reads v1-v4);
+  `ReplayStore` only records. `ReplayBlockStandIn.h` maps server-only blocks to a vanilla look-alike for the export.
+  Poses come from `Actor::getStatusFlag` (ids are Bedrock ActorFlags: 1 sneak, 2 riding, 3 sprint, 4 using item, 11 baby,
+  32 gliding, 56 swimming - not verified in game) and the local `MoveInputComponent`.
+- `launcher/OpenWorld.*` also owns `ensureReplayPlaceholder()` (empty `Ma4Replay` world written before the game starts, also
+  `Ma4Launcher.exe --ensure-placeholder`) so "Open in Minecraft" can fill it in place without a restart; this is why the
+  launcher compiles `ReplayWorldExport.cpp`. Testing without the DLL: `tools/ui-harness/worldexport.exe <worlds-dir> 3
+  Ma4Replay [--clip file]` with the game closed (the game saves the open world on exit and would mix old entities in).
 - `src/client/misc/HomeReplayButton.*` - the "Replay" button over Minecraft's home screen (member of `ScreenManager`): the
   RenderLayerEvent names the screens drawn this frame (`start_screen` = home, logged once per name), the RenderOverlayEvent
   draws `ios::drawHomeReplayButton` (IosCards.cpp), a left press on it is swallowed in the ClickEvent and opens

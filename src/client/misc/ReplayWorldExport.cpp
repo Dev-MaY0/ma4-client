@@ -1,5 +1,6 @@
 #include "ReplayWorldExport.h"
 
+#include "ReplayBlockStandIn.h"
 #include "ReplayWorldTemplate.h"
 
 #include <algorithm>
@@ -357,6 +358,10 @@ namespace replayexport {
             return 16;
         }
 
+        bool isLeavesName(std::string const& n) {
+            return n.size() > 7 && n.compare(n.size() - 7, 7, "_leaves") == 0;
+        }
+
         void writePaletteEntry(Bytes& b, std::string const& name) {
             b.u8(10); // compound
             b.str16("");
@@ -365,6 +370,15 @@ namespace replayexport {
             b.str16(name);
             b.u8(10);
             b.str16("states");
+            if (isLeavesName(name)) {
+                // a replay world has no logs next to the leaves: without persistent_bit they would decay while you watch
+                b.u8(1);
+                b.str16("persistent_bit");
+                b.u8(1);
+                b.u8(1);
+                b.str16("update_bit");
+                b.u8(0);
+            }
             b.u8(0);
             b.u8(3);
             b.str16("version");
@@ -383,12 +397,28 @@ namespace replayexport {
                 for (int lx = 0; lx < 16; ++lx) {
                     for (int ly = 0; ly < 16; ++ly) {
                         const uint16_t id = s.ids[static_cast<size_t>((lz * 16 + lx) * 16 + ly)];
-                        if (id == 0 || id >= world.palette.size() || isAirName(world.palette[id].name)) continue;
+                        if (id == 0 || id >= world.palette.size() || localOf[id] == -2) continue;
                         if (localOf[id] < 0) {
-                            localOf[id] = static_cast<int>(names.size()) + 1; // 0 is air
+                            if (isAirName(world.palette[id].name)) {
+                                localOf[id] = -2;
+                                continue;
+                            }
                             std::string n = world.palette[id].name;
                             if (n.find(':') == std::string::npos) n = "minecraft:" + n;
-                            names.push_back(std::move(n));
+                            if (n.compare(0, 10, "minecraft:") != 0) {
+                                // a block of a server / add-on: the game would draw its "unknown block"; use a look-alike
+                                n = standInFor(n).name;
+                                if (n == "minecraft:air") {
+                                    localOf[id] = -2;
+                                    continue;
+                                }
+                            }
+                            auto same = std::find(names.begin(), names.end(), n); // several look-alikes may share one block
+                            if (same == names.end()) {
+                                names.push_back(std::move(n));
+                                same = names.end() - 1;
+                            }
+                            localOf[id] = static_cast<int>(same - names.begin()) + 1; // 0 is air
                         }
                         idx[static_cast<size_t>(lx * 256 + lz * 16 + ly)] = static_cast<uint16_t>(localOf[id]);
                         any = true;
@@ -449,7 +479,24 @@ namespace replayexport {
 
         struct Sample {
             float t, x, y, z, yaw, pitch;
+            // what the player entities need for their animation: walk amplitude 0..1, walk cycle angle (degrees, counted up without
+            // wrapping so that it can be interpolated), and pose + 8 * "using an item" (see poseCode)
+            float walk = 0.f, phase = 0.f;
+            int pose = 0;
         };
+
+        // pose codes of the `ma4:pose` property of the player entities
+        constexpr int kPoseStand = 0, kPoseSneaking = 1, kPoseSprinting = 2, kPoseLying = 3, kPoseSitting = 4, kPoseUseBit = 8;
+
+        int poseCode(uint8_t bits) {
+            int c = kPoseStand;
+            if (bits & ios::kPoseGlide || bits & ios::kPoseSwim) c = kPoseLying;
+            else if (bits & ios::kPoseRide) c = kPoseSitting;
+            else if (bits & ios::kPoseSneak) c = kPoseSneaking;
+            else if (bits & ios::kPoseSprint) c = kPoseSprinting;
+            if (bits & ios::kPoseUsing) c |= kPoseUseBit;
+            return c;
+        }
         struct Track {
             std::string type;
             std::string name;
@@ -501,7 +548,7 @@ namespace replayexport {
                 openTrack[id] = tracks.size() - 1;
             };
             for (auto const& f : clip.frames) {
-                push(kSelfId, "minecraft:armor_stand", selfName, true, { f.t, f.px, f.py, f.pz, f.yaw, f.pitch });
+                push(kSelfId, "minecraft:armor_stand", selfName, true, { f.t, f.px, f.py, f.pz, f.yaw, f.pitch, 0.f, 0.f, poseCode(f.selfPose) });
                 for (auto const& e : f.entities) {
                     std::string type = "minecraft:armor_stand";
                     std::string name;
@@ -509,9 +556,35 @@ namespace replayexport {
                         name = toUtf8(e.name);
                     } else if (auto it = typeName.find(e.type); it != typeName.end()) {
                         type = it->second;
+                        // a server's own entity types (hive:..., an add-on's) have no definition in the replay world: leaving them out
+                        // is better than showing armor stands in their place
+                        if (type.compare(0, 10, "minecraft:") != 0) continue;
+                    } else {
+                        continue; // the type name was not recorded (older recordings)
                     }
-                    push(e.id, type, name, e.player, { f.t, e.x, e.y, e.z, e.yaw, 0.f });
+                    push(e.id, type, name, e.player, { f.t, e.x, e.y, e.z, e.yaw, 0.f, 0.f, 0.f, poseCode(e.pose) });
                 }
+            }
+            // the walk animation of the player entities: how far the entity moved between two samples drives the swing amplitude and
+            // the cycle angle (teleported entities have no walk animation of their own); recordings without pose data still get the
+            // sprint pose from the speed
+            for (auto& tr : tracks) {
+                float w = 0.f, ph = 0.f;
+                for (size_t i = 1; i < tr.s.size(); ++i) {
+                    Sample const& p = tr.s[i - 1];
+                    Sample& s = tr.s[i];
+                    float d = std::hypot(s.x - p.x, s.z - p.z);
+                    if (d > 6.f) d = 0.f; // a jump in the recording (respawn, teleport), not a step
+                    const float v = d / std::max(0.02f, s.t - p.t);
+                    if ((s.pose & 7) == kPoseStand && v > 5.1f) s.pose = (s.pose & kPoseUseBit) | kPoseSprinting;
+                    const bool sits = (s.pose & 7) == kPoseSitting;
+                    const float target = sits ? 0.f : std::min(1.f, v / 4.3f);
+                    w += (target - w) * 0.5f;
+                    ph += sits ? 0.f : d * 130.f;
+                    s.walk = w;
+                    s.phase = ph;
+                }
+                if (tr.s.size() > 1) tr.s[0].phase = 0.f, tr.s[0].walk = 0.f;
             }
             // drop single-sample flickers, keep the longest tracks when there are too many
             tracks.erase(std::remove_if(tracks.begin(), tracks.end(), [](Track const& t) { return t.s.size() < 2; }), tracks.end());
@@ -750,8 +823,10 @@ namespace replayexport {
       "is_summonable": true,
       "is_experimental": false,
       "properties": {
-        "ma4:walk": { "type": "float", "default": 0, "range": [0, 1], "client_sync": true },
-        "ma4:phase": { "type": "float", "default": 0, "range": [0, 360], "client_sync": true }
+        "ma4:walk": { "type": "float", "default": 0.0, "range": [0.0, 1.0], "client_sync": true },
+        "ma4:phase": { "type": "float", "default": 0.0, "range": [0.0, 360.0], "client_sync": true },
+        "ma4:pose": { "type": "int", "default": 0, "range": [0, 4], "client_sync": true },
+        "ma4:use": { "type": "int", "default": 0, "range": [0, 1], "client_sync": true }
       }
     },
     "components": {
@@ -777,8 +852,8 @@ namespace replayexport {
       "materials": { "default": "entity_alphatest" },
       "textures": { "default": "%TEX%" },
       "geometry": { "default": "%GEO%" },
-      "animations": { "look": "animation.ma4.player.look", "walk": "animation.ma4.player.walk" },
-      "scripts": { "scale": "0.9375", "animate": [ "look", "walk" ] },
+      "animations": { "look": "animation.ma4.player.look", "walk": "animation.ma4.player.walk", "pose": "animation.ma4.player.pose" },
+      "scripts": { "scale": "0.9375", "animate": [ "look", "walk", "pose" ] },
       "render_controllers": [ "controller.render.default" ],
       "enable_attachables": false
     }
@@ -829,10 +904,25 @@ namespace replayexport {
     "animation.ma4.player.walk": {
       "loop": true,
       "bones": {
-        "rightArm": { "rotation": [ "Math.cos(q.property('ma4:phase')) * 45 * q.property('ma4:walk')", 0, 0 ] },
-        "leftArm": { "rotation": [ "-Math.cos(q.property('ma4:phase')) * 45 * q.property('ma4:walk')", 0, 0 ] },
-        "rightLeg": { "rotation": [ "-Math.cos(q.property('ma4:phase')) * 50 * q.property('ma4:walk')", 0, 0 ] },
-        "leftLeg": { "rotation": [ "Math.cos(q.property('ma4:phase')) * 50 * q.property('ma4:walk')", 0, 0 ] }
+        "rightArm": { "rotation": [ "Math.cos(q.property('ma4:phase')) * (q.property('ma4:pose') == 2 ? 58 : 45) * q.property('ma4:walk')", 0, 0 ] },
+        "leftArm": { "rotation": [ "-Math.cos(q.property('ma4:phase')) * (q.property('ma4:pose') == 2 ? 58 : 45) * q.property('ma4:walk')", 0, 0 ] },
+        "rightLeg": { "rotation": [ "-Math.cos(q.property('ma4:phase')) * (q.property('ma4:pose') == 2 ? 62 : 50) * q.property('ma4:walk')", 0, 0 ] },
+        "leftLeg": { "rotation": [ "Math.cos(q.property('ma4:phase')) * (q.property('ma4:pose') == 2 ? 62 : 50) * q.property('ma4:walk')", 0, 0 ] }
+      }
+    },
+    "animation.ma4.player.pose": {
+      "loop": true,
+      "bones": {
+        "root": {
+          "rotation": [ "q.property('ma4:pose') == 3 ? 82 : 0", 0, 0 ],
+          "position": [ 0, "q.property('ma4:pose') == 3 ? 9 : (q.property('ma4:pose') == 4 ? -10 : 0)", "q.property('ma4:pose') == 3 ? 16 : 0" ]
+        },
+        "body": { "rotation": [ "q.property('ma4:pose') == 1 ? 28 : 0", 0, 0 ] },
+        "head": { "rotation": [ "q.property('ma4:pose') == 1 ? -28 : 0", 0, 0 ] },
+        "rightLeg": { "rotation": [ "q.property('ma4:pose') == 4 ? -80 : 0", 0, "q.property('ma4:pose') == 4 ? 8 : 0" ] },
+        "leftLeg": { "rotation": [ "q.property('ma4:pose') == 4 ? -80 : 0", 0, "q.property('ma4:pose') == 4 ? -8 : 0" ] },
+        "rightArm": { "rotation": [ "q.property('ma4:use') == 1 ? -70 : (q.property('ma4:pose') == 1 ? 25 : 0)", 0, 0 ] },
+        "leftArm": { "rotation": [ "q.property('ma4:pose') == 1 ? 25 : 0", 0, 0 ] }
       }
     }
   }
@@ -842,6 +932,10 @@ namespace replayexport {
         constexpr const char* kResourcePackUuid = "7b3e9a41-2c5d-4f68-8e17-d0a4c6f19b52";
 
         /// The world resource pack that carries the models + skins of the player entities.
+        /// Pack version written into every manifest + world pack list. Keep it [1, 0, 0]: a per-export version (tried:
+        /// [1, 0, <unix seconds>]) made the game drop both packs on a cold start (no script, no player models).
+        constexpr const char* kPackVersion = "[1, 0, 0]";
+
         bool writeResourcePack(fs::path const& folder, std::vector<SkinKind> const& kinds) {
             std::error_code ec;
             const fs::path pack = folder / "resource_packs" / "ma4_replay_rp";
@@ -852,7 +946,7 @@ namespace replayexport {
             if (ec) return false;
             const std::string manifest =
                 "{\n  \"format_version\": 2,\n  \"header\": {\n    \"name\": \"ma4 Replay skins\",\n    \"description\": \"Player models and skins of a replay recorded with ma4 Client\",\n"
-                "    \"uuid\": \"" + std::string(kResourcePackUuid) + "\",\n    \"version\": [1, 0, 0],\n    \"min_engine_version\": [1, 21, 90]\n  },\n"
+                "    \"uuid\": \"" + std::string(kResourcePackUuid) + "\",\n    \"version\": " + kPackVersion + ",\n    \"min_engine_version\": [1, 21, 90]\n  },\n"
                 "  \"modules\": [\n    { \"type\": \"resources\", \"uuid\": \"e2a8d5c7-4b19-4306-97fe-3c81a5b0d6f4\", \"version\": [1, 0, 0] }\n  ],\n"
                 "  \"metadata\": { \"authors\": [ \"ma4 Client\" ] }\n}\n";
             bool ok = writeFile(pack / "manifest.json", manifest.data(), manifest.size());
@@ -881,7 +975,7 @@ namespace replayexport {
                     ok &= writeFile(pack / "textures" / "entity" / "ma4" / name, k.png.data(), k.png.size());
                 }
             }
-            const std::string list = std::string("[\n  { \"pack_id\": \"") + kResourcePackUuid + "\", \"version\": [1, 0, 0] }\n]\n";
+            const std::string list = std::string("[\n  { \"pack_id\": \"") + kResourcePackUuid + "\", \"version\": " + kPackVersion + " }\n]\n";
             ok &= writeFile(folder / "world_resource_packs.json", list.data(), list.size());
             return ok;
         }
@@ -907,22 +1001,23 @@ let lastHud = -1;
 const live = new Map();
 const retryAt = new Map();
 const anim = new Map();
+// this run's tag: replay entities that an earlier run saved with the world carry another one
+const SID = "ma4s" + Math.floor(Math.random() * 1000000000);
 
-// Teleported entities do not walk as far as the game's own animations are concerned: the walk cycle of the player entities is
-// driven from here (how far the recorded entity moved since the last tick).
+// Teleported entities do not walk as far as the game's own animations are concerned: the animation of the player entities is
+// driven from here. Walk amplitude, cycle angle and pose are worked out when the world is written and interpolated like the
+// position, so a paused replay holds the pose of that moment and seeking shows the right stride.
 function animate(i, e, p) {
     let st = anim.get(i);
-    if (!st) { st = { x: p.x, z: p.z, w: 0, ph: 0 }; anim.set(i, st); }
-    const dx = p.x - st.x, dz = p.z - st.z;
-    let d = Math.sqrt(dx * dx + dz * dz);
-    if (d > 2.5) d = 0; // a jump (seek, restart), not a step
-    st.x = p.x; st.z = p.z;
-    const target = Math.min(1, (d * 20) / 4.3);
-    st.w += (target - st.w) * 0.4;
-    st.ph = (st.ph + d * 130) % 360;
+    if (!st) { st = { w: -1, ph: -1, pose: -1, use: -1 }; anim.set(i, st); }
+    const w = Math.round(Math.max(0, Math.min(1, p.w)) * 100) / 100;
+    const ph = Math.round(((p.ph % 360) + 360) % 360);
+    const pose = p.pose & 7, use = (p.pose >> 3) & 1;
     try {
-        e.setProperty("ma4:walk", Math.max(0, Math.min(1, st.w)));
-        e.setProperty("ma4:phase", Math.max(0, Math.min(360, st.ph)));
+        if (st.w !== w) { e.setProperty("ma4:walk", w); st.w = w; }
+        if (st.ph !== ph) { e.setProperty("ma4:phase", ph); st.ph = ph; }
+        if (st.pose !== pose) { e.setProperty("ma4:pose", pose); st.pose = pose; }
+        if (st.use !== use) { e.setProperty("ma4:use", use); st.use = use; }
     } catch (err) {}
 }
 
@@ -935,16 +1030,18 @@ function lerpYaw(a, b, u) {
     return a + d * u;
 }
 
+// Samples are 6 numbers (time, x, y, z, yaw, pitch), or 9 for the player entities (+ walk amplitude, cycle angle, pose).
 function sampleAt(tr, t) {
-    const s = tr.s, n = s.length / 6;
+    const s = tr.s, K = tr.p ? 9 : 6, n = s.length / K;
     let lo = 0, hi = n - 1;
     while (lo < hi) {
         const mid = (lo + hi + 1) >> 1;
-        if (s[mid * 6] <= t) lo = mid; else hi = mid - 1;
+        if (s[mid * K] <= t) lo = mid; else hi = mid - 1;
     }
-    const a = lo * 6;
-    if (lo >= n - 1) return { x: s[a + 1], y: s[a + 2], z: s[a + 3], yaw: s[a + 4], pitch: s[a + 5] };
-    const b = a + 6;
+    const a = lo * K;
+    const pw = tr.p ? s[a + 6] : 0, pph = tr.p ? s[a + 7] : 0, ppose = tr.p ? s[a + 8] : 0;
+    if (lo >= n - 1) return { x: s[a + 1], y: s[a + 2], z: s[a + 3], yaw: s[a + 4], pitch: s[a + 5], w: pw, ph: pph, pose: ppose };
+    const b = a + K;
     const span = s[b] - s[a];
     const u = span > 0 ? Math.min(1, Math.max(0, (t - s[a]) / span)) : 0;
     return {
@@ -953,6 +1050,9 @@ function sampleAt(tr, t) {
         z: s[a + 3] + (s[b + 3] - s[a + 3]) * u,
         yaw: lerpYaw(s[a + 4], s[b + 4], u),
         pitch: s[a + 5] + (s[b + 5] - s[a + 5]) * u,
+        w: tr.p ? pw + (s[b + 6] - pw) * u : 0,
+        ph: tr.p ? pph + (s[b + 7] - pph) * u : 0,
+        pose: ppose,
     };
 }
 
@@ -961,13 +1061,14 @@ function spawnFor(tr, p, dim, tick) {
     const where = { x: p.x, y: p.y, z: p.z };
     try { e = dim.spawnEntity(tr.n, where); }
     catch (err) {
-        try { e = dim.spawnEntity("minecraft:armor_stand", where); if (!tr.name) tr.name = tr.n.replace("minecraft:", ""); }
-        catch (err2) { retryAt.set(tr, tick + 40); return undefined; }
+        // an entity type that cannot be spawned (or the chunk is not loaded yet): try again later, shown as nothing meanwhile
+        retryAt.set(tr, tick + (tr.p ? 40 : 200));
+        return undefined;
     }
     try { if (tr.name) e.nameTag = tr.name; } catch (err) {}
     try { e.addEffect("fire_resistance", 20000000, { showParticles: false }); } catch (err) {}
     try { e.addEffect("resistance", 20000000, { amplifier: 4, showParticles: false }); } catch (err) {}
-    try { e.addTag("ma4_replay"); } catch (err) {}
+    try { e.addTag("ma4_replay"); e.addTag(SID); } catch (err) {}
     return e;
 }
 
@@ -977,16 +1078,152 @@ function clearAll() {
     anim.clear();
 }
 
+// The recorded entities are saved with the world, and an entity whose chunk is not loaded for a moment looks invalid, so a copy
+// could be spawned next to it: everything tagged as a replay entity that this script is not driving is removed again.
+function sweep(dim) {
+    const keep = new Set();
+    for (const e of live.values()) { try { keep.add(e.id); } catch (err) {} }
+    let list = [];
+    try { list = dim.getEntities({ tags: ["ma4_replay"] }); } catch (err) { return; }
+    let failed = 0;
+    for (const e of list) {
+        try { if (!keep.has(e.id)) e.remove(); } catch (err) { failed++; }
+    }
+    // an entity in a chunk that is not ticking cannot be removed by the script: the command can
+    if (failed > 0) { try { dim.runCommand("kill @e[tag=ma4_replay,tag=!" + SID + "]"); } catch (err) {} }
+}
+
+const pad2 = (v) => (v < 10 ? "0" : "") + v;
+const clock = (t) => pad2(Math.floor(t / 60)) + ":" + pad2(Math.floor(t % 60));
+
 function hud(tick) {
-    const m = Math.floor(T / 60), s = Math.floor(T % 60);
-    const em = Math.floor(END / 60), es = Math.floor(END % 60);
-    const pad = (v) => (v < 10 ? "0" : "") + v;
-    const S = "§";
-    const text = (playing ? S + "aPLAY " : S + "ePAUSE ") + S + "f" + pad(m) + ":" + pad(s) + " / " + pad(em) + ":" + pad(es) + "  " + S + "7x" + speed;
+    const S = "\u00a7";
+    const text = (playing ? S + "aPLAY " : S + "ePAUSE ") + S + "f" + clock(T) + " / " + clock(END) + "  " + S + "7x" + speed +
+        (follow.i >= 0 ? "  " + S + "b" + (follow.first ? "POV " : "FOLLOW ") + (TRACKS[follow.i].name || "") : "") + "  " + S + "8[" + ITEM_LABEL + "]";
     for (const p of world.getAllPlayers()) {
         try { p.onScreenDisplay.setActionBar(text); } catch (err) {}
     }
 }
+
+// ---- controls: a clock in the hotbar opens a menu (no commands needed)
+const ITEM_TYPE = "minecraft:clock";
+const ITEM_NAME = "\u00a7b\u00a7lReplay controls";
+const ITEM_LABEL = "clock = menu";
+const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16];
+const follow = { i: -1, first: false };
+const menuBusy = new Set();
+
+function giveItem(p) {
+    try {
+        const inv = p.getComponent("inventory").container;
+        for (let k = 0; k < inv.size; k++) {
+            const it = inv.getItem(k);
+            if (it && it.typeId === ITEM_TYPE && it.nameTag === ITEM_NAME) return;
+        }
+        const it = new ItemStack(ITEM_TYPE, 1);
+        it.nameTag = ITEM_NAME;
+        try { it.setLore(["Use it to open the replay controls"]); } catch (err) {}
+        inv.setItem(8, it);
+    } catch (err) {}
+}
+
+const sleep = (ticks) => new Promise((res) => system.runTimeout(res, ticks));
+
+function statusText() {
+    return (playing ? "Playing " : "Paused ") + clock(T) + " / " + clock(END) + "   speed x" + speed +
+        (follow.i >= 0 ? "\n" + (follow.first ? "Seeing through " : "Following ") + (TRACKS[follow.i].name || "?") : "");
+}
+
+function jumpTo(t) {
+    T = Math.min(END, Math.max(0, t));
+    clearAll();
+}
+
+// shows a form; waits while another screen (chat, the pause menu) is open
+async function showForm(form, player) {
+    for (let tries = 0; tries < 60; tries++) {
+        const r = await form.show(player);
+        if (!r.canceled) return r;
+        if (r.cancelationReason !== "UserBusy") return undefined;
+        await sleep(10);
+    }
+    return undefined;
+}
+
+async function speedMenu(player) {
+    const f = new ActionFormData().title("Playback speed").body("Now x" + speed);
+    for (const s of SPEEDS) f.button("x" + s + (s === speed ? "  <" : ""));
+    const r = await showForm(f, player);
+    if (r) speed = SPEEDS[r.selection];
+}
+
+async function seekMenu(player) {
+    const f = new ModalFormData().title("Jump to a time");
+    const max = Math.max(1, Math.floor(END));
+    const cur = Math.min(max, Math.floor(T));
+    try { f.slider("Seconds (0 - " + max + ")", 0, max, { valueStep: 1, defaultValue: cur }); }
+    catch (err) { f.slider("Seconds (0 - " + max + ")", 0, max, 1, cur); }
+    const r = await showForm(f, player);
+    if (r && r.formValues && typeof r.formValues[0] === "number") jumpTo(r.formValues[0]);
+}
+
+async function playerMenu(player) {
+    const f = new ActionFormData().title("Camera").body(statusText());
+    const ids = [];
+    f.button("Free camera");
+    for (let i = 0; i < TRACKS.length; i++) {
+        if (!TRACKS[i].p) continue;
+        ids.push(i);
+        f.button("Follow " + (TRACKS[i].name || "player " + i));
+        ids.push(-1 - i);
+        f.button("Through the eyes of " + (TRACKS[i].name || "player " + i));
+    }
+    const r = await showForm(f, player);
+    if (!r) return;
+    if (r.selection === 0) { follow.i = -1; return; }
+    const v = ids[r.selection - 1];
+    if (v >= 0) { follow.i = v; follow.first = false; }
+    else { follow.i = -1 - v; follow.first = true; }
+}
+
+async function openMenu(player) {
+    if (menuBusy.has(player.id)) return;
+    menuBusy.add(player.id);
+    try {
+        for (let guard = 0; guard < 500; guard++) {
+            const f = new ActionFormData().title("ma4 Replay").body(statusText())
+                .button(playing ? "Pause" : "Play")
+                .button("-10 s")
+                .button("+10 s")
+                .button("-60 s")
+                .button("+60 s")
+                .button("Speed")
+                .button("Jump to a time")
+                .button("Camera")
+                .button("Restart")
+                .button("Close");
+            const r = await showForm(f, player);
+            if (!r) break;
+            const k = r.selection;
+            if (k === 0) { if (T >= END) T = 0; playing = !playing; }
+            else if (k === 1) jumpTo(T - 10);
+            else if (k === 2) jumpTo(T + 10);
+            else if (k === 3) jumpTo(T - 60);
+            else if (k === 4) jumpTo(T + 60);
+            else if (k === 5) await speedMenu(player);
+            else if (k === 6) await seekMenu(player);
+            else if (k === 7) await playerMenu(player);
+            else if (k === 8) { T = 0; playing = true; clearAll(); }
+            else break;
+        }
+    } catch (err) {}
+    menuBusy.delete(player.id);
+}
+
+world.afterEvents.itemUse.subscribe((ev) => {
+    const it = ev.itemStack;
+    if (it && it.typeId === ITEM_TYPE && it.nameTag === ITEM_NAME) openMenu(ev.source);
+});
 
 function setup(dim) {
     ready = true;
@@ -1013,7 +1250,7 @@ system.runInterval(() => {
 
     for (let i = 0; i < TRACKS.length; i++) {
         const tr = TRACKS[i];
-        const first = tr.s[0], last = tr.s[tr.s.length - 6];
+        const first = tr.s[0], last = tr.s[tr.s.length - (tr.p ? 9 : 6)];
         const active = T >= first && T <= last + 0.05;
         let e = live.get(i);
         if (!active) {
@@ -1028,16 +1265,33 @@ system.runInterval(() => {
             live.set(i, e);
         }
         try { e.teleport({ x: p.x, y: p.y, z: p.z }, { rotation: { x: p.pitch, y: p.yaw } }); } catch (err) {
+            try { e.remove(); } catch (err2) {}
             live.delete(i);
             continue;
         }
         if (tr.p) animate(i, e, p);
+        if (follow.i === i) {
+            // the camera rides along: behind the player, or at the eyes of the player
+            const yawRad = p.yaw * Math.PI / 180;
+            for (const pl of players) {
+                try {
+                    if (follow.first) {
+                        pl.teleport({ x: p.x, y: p.y + 1.62, z: p.z }, { rotation: { x: p.pitch, y: p.yaw } });
+                    } else {
+                        pl.teleport({ x: p.x + Math.sin(yawRad) * 4, y: p.y + 2.2, z: p.z - Math.cos(yawRad) * 4 },
+                            { facingLocation: { x: p.x, y: p.y + 1.4, z: p.z } });
+                    }
+                } catch (err) {}
+            }
+        }
     }
 
+    if (tick % 40 === 0) sweep(dim);
     if (tick % 4 === 0) hud(tick);
     if (tick % 20 === 0) {
         for (const p of players) {
-            try { if (p.location.y < FLOOR) p.teleport({ x: START.x, y: START.y, z: START.z }); } catch (err) {}
+            try { if (follow.i < 0 && p.location.y < FLOOR) p.teleport({ x: START.x, y: START.y, z: START.z }); } catch (err) {}
+            giveItem(p);
         }
     }
 }, 1);
@@ -1053,12 +1307,15 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
     else if (cmd === "seek" && !isNaN(arg)) { T = Math.min(END, Math.max(0, arg)); clearAll(); }
     else if (cmd === "speed" && !isNaN(arg) && arg > 0 && arg <= 16) speed = arg;
     else if (cmd === "skip" && !isNaN(arg)) { T = Math.min(END, Math.max(0, T + arg)); clearAll(); }
+    else if (cmd === "menu" && ev.sourceEntity) openMenu(ev.sourceEntity);
+    else if (cmd === "follow") { const n = Math.round(arg); follow.i = (!isNaN(n) && n >= 0 && n < TRACKS.length) ? n : -1; follow.first = ev.message.indexOf("pov") >= 0; }
 });
 )JS";
 
         std::string buildScript(ios::ReplayClip const& clip, std::vector<Track> const& tracks, std::vector<std::pair<int, int>> const& areas, int sx,
                                 int sy, int sz, float floorY) {
-            std::string js = "import { world, system } from \"@minecraft/server\";\n// Generated by ma4 Client: the recorded entities of the replay and a player that moves them.\n";
+            std::string js = "import { world, system, ItemStack } from \"@minecraft/server\";\nimport { ActionFormData, ModalFormData } from \"@minecraft/server-ui\";\n"
+                             "// Generated by ma4 Client: the recorded entities of the replay and a player that moves them.\n";
             float end = 0.f;
             for (auto const& f : clip.frames) end = std::max(end, f.t);
             for (auto const& t : tracks) end = std::max(end, t.s.back().t);
@@ -1079,6 +1336,7 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
                     auto const& s = t.s[k];
                     if (k) js += ",";
                     js += num(s.t, 2) + "," + num(s.x, 2) + "," + num(s.y, 2) + "," + num(s.z, 2) + "," + num(s.yaw, 0) + "," + num(s.pitch, 0);
+                    if (t.skinned) js += "," + num(s.walk, 2) + "," + num(s.phase, 0) + "," + std::to_string(s.pose);
                 }
                 js += "]}" + std::string(i + 1 < tracks.size() ? ",\n" : "\n");
             }
@@ -1230,13 +1488,14 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
             fs::create_directories(pack / "scripts", ec);
             const std::string manifest =
                 "{\n  \"format_version\": 2,\n  \"header\": {\n    \"name\": \"ma4 Replay\",\n    \"description\": \"Plays back a replay recorded with ma4 Client\",\n"
-                "    \"uuid\": \"" + std::string(kPackUuid) + "\",\n    \"version\": [1, 0, 0],\n    \"min_engine_version\": [1, 21, 90]\n  },\n"
+                "    \"uuid\": \"" + std::string(kPackUuid) + "\",\n    \"version\": " + kPackVersion + ",\n    \"min_engine_version\": [1, 21, 90]\n  },\n"
                 "  \"modules\": [\n    { \"type\": \"data\", \"uuid\": \"a3c1e7b2-8d4f-4c19-b5a6-2e9f0d718c45\", \"version\": [1, 0, 0] },\n"
                 "    { \"type\": \"script\", \"language\": \"javascript\", \"uuid\": \"c7f40b9d-1e26-4d83-a05b-6b3d9e2f7a18\", \"version\": [1, 0, 0], "
                 "\"entry\": \"scripts/main.js\" }\n  ],\n"
                 "  \"dependencies\": [\n" +
-                std::string(kinds.empty() ? "" : std::string("    { \"uuid\": \"") + kResourcePackUuid + "\", \"version\": [1, 0, 0] },\n") +
-                "    { \"module_name\": \"@minecraft/server\", \"version\": \"2.0.0\" }\n  ],\n"
+                std::string(kinds.empty() ? "" : std::string("    { \"uuid\": \"") + kResourcePackUuid + "\", \"version\": " + kPackVersion + " },\n") +
+                "    { \"module_name\": \"@minecraft/server\", \"version\": \"2.0.0\" },\n"
+                "    { \"module_name\": \"@minecraft/server-ui\", \"version\": \"2.0.0\" }\n  ],\n"
                 "  \"metadata\": { \"authors\": [ \"ma4 Client\" ] }\n}\n";
             writeFile(pack / "manifest.json", manifest.data(), manifest.size());
             if (!kinds.empty()) {
@@ -1248,7 +1507,7 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
             }
             const std::string script = buildScript(clip, tracks, areas, sx, sy, sz, static_cast<float>(lowest == (1 << 20) ? -48 : lowest - 32));
             writeFile(pack / "scripts" / "main.js", script.data(), script.size());
-            const std::string list = std::string("[\n  { \"pack_id\": \"") + kPackUuid + "\", \"version\": [1, 0, 0] }\n]\n";
+            const std::string list = std::string("[\n  { \"pack_id\": \"") + kPackUuid + "\", \"version\": " + kPackVersion + " }\n]\n";
             writeFile(folder / "world_behavior_packs.json", list.data(), list.size());
             res.tracks = static_cast<int>(tracks.size());
         }

@@ -24,6 +24,12 @@ namespace openworld {
     bool run(ma4req::Request const& req, std::wstring const& configuredDll, std::atomic<bool> const* cancel,
              std::function<void(Step)> const& onStep, std::wstring& error);
 
+    /// Makes sure the world folder `Ma4Replay` exists before the game is started. Minecraft lists only the world folders it saw
+    /// when it started, so with this empty placeholder in place the replay viewer can later write a replay into the very same
+    /// folder while the game runs and the world is simply opened from the world list - no restart. Does nothing when the folder
+    /// is already there (its content is never touched); failures are only logged.
+    void ensureReplayPlaceholder();
+
     /// Registers `ma4launcher:` for the current user (HKCU) so the DLL can wake a closed launcher up: the game may not start
     /// processes itself, but it can open a link.
     void registerProtocol();

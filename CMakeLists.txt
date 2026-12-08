@@ -236,6 +236,7 @@ add_executable(ma4_launcher WIN32
         launcher/Injector.cpp
         launcher/OpenWorld.cpp
         launcher/Wallpaper.cpp
+        src/client/misc/ReplayWorldExport.cpp
         src/client/screen/ios/IosUi.cpp
         src/client/screen/ios/IosGlass.cpp
         "${MA4_LAUNCHER_RES}"

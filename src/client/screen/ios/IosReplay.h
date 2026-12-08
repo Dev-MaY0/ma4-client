@@ -10,12 +10,24 @@
 
 namespace ios {
 
+    /// What an entity was doing (version 5 recordings), as bits of `ReplayEntity::pose`.
+    enum ReplayPose : uint8_t {
+        kPoseSneak = 1,
+        kPoseSprint = 2,
+        kPoseSwim = 4,
+        kPoseGlide = 8,
+        kPoseRide = 16,
+        kPoseBaby = 32,
+        kPoseUsing = 64, // eating, drawing a bow, blocking
+    };
+
     struct ReplayEntity {
         uint32_t id = 0;
         uint32_t type = 0;
         bool player = false;
         float x = 0.f, y = 0.f, z = 0.f;
         float yaw = 0.f;
+        uint8_t pose = 0; // ReplayPose bits
         std::wstring name;
     };
 
@@ -23,6 +35,7 @@ namespace ios {
         float t = 0.f; // seconds since the recording started
         float px = 0.f, py = 0.f, pz = 0.f;
         float yaw = 0.f, pitch = 0.f;
+        uint8_t selfPose = 0; // ReplayPose bits of the recording player
         std::vector<ReplayEntity> entities;
     };
 

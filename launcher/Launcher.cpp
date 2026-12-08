@@ -10,6 +10,8 @@
 //                                            closes Minecraft, starts it straight into a world, loads the DLL
 //   Ma4Launcher.exe --serve [link]           no window: answers the replay's "Play now" request while the game runs
 //                                            (also what the ma4launcher: link starts; ends by itself after the game)
+//   Ma4Launcher.exe --ensure-placeholder     creates the empty `Ma4Replay` world if it is missing (Play does this before
+//                                            it starts the game, so a replay can be written into it while the game runs)
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -415,6 +417,7 @@ namespace {
                     requestFrame();
                     std::wstring error;
                     DWORD newPid = 0;
+                    openworld::ensureReplayPlaceholder(); // the game lists the world folders it sees at start
                     if (!inject::launchMinecraft(newPid, error)) return fail(Err::Launch, error);
                     startedByUs = true;
                     pid = newPid;
@@ -1392,6 +1395,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         rc = runOpenWorld(argc, argv);
     } else if (argv && argc >= 2 && std::wstring(argv[1]) == L"--serve") {
         rc = runServe();
+    } else if (argv && argc >= 2 && std::wstring(argv[1]) == L"--ensure-placeholder") {
+        attachConsole();
+        openworld::ensureReplayPlaceholder();
     } else {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         rc = runWindow(inst);
