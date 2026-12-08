@@ -18,7 +18,6 @@
 #include "client/screen/ios/IosUi.h"
 #include "client/screen/ios/IosBridge.h"
 #include "util/Logger.h"
-#include "client/misc/ReplayStore.h"
 #include "client/misc/PacketReplay.h"
 #include "client/misc/ReplayWorldExport.h"
 #include "client/misc/OpenWorldRequest.h"
@@ -38,6 +37,23 @@
 #endif
 
 namespace {
+    std::wstring niceSize(uintmax_t bytes) {
+        char buf[48];
+        if (bytes >= 1024ull * 1024ull) {
+            std::snprintf(buf, sizeof(buf), "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+        } else {
+            std::snprintf(buf, sizeof(buf), "%.0f KB", std::max(1.0, static_cast<double>(bytes) / 1024.0));
+        }
+        return util::StrToWStr(buf);
+    }
+
+    std::wstring niceDuration(float secs) {
+        int s = static_cast<int>(secs);
+        wchar_t b[32];
+        swprintf(b, 32, L"%d:%02d", s / 60, s % 60);
+        return b;
+    }
+
     std::wstring replaceAll(std::wstring text, std::wstring const& from, std::wstring const& to) {
         size_t pos = 0;
         while ((pos = text.find(from, pos)) != std::wstring::npos) {
@@ -267,20 +283,11 @@ ios::Strings ClickGUI::makeStrings() {
     s.noRecordingsHint = LocalizeString::get("client.ui.replay.noneHint");
     s.markersCount = replaceAll(LocalizeString::get("client.ui.replay.markers"), L"{}", L"%d");
     s.deleteReplay = LocalizeString::get("client.ui.replay.delete");
-    s.openInMinecraft = LocalizeString::get("client.ui.replay.openInMinecraft");
     s.playNow = LocalizeString::get("client.ui.replay.playNow");
-    s.follow = LocalizeString::get("client.ui.replay.follow");
-    s.addKeyframe = LocalizeString::get("client.ui.replay.addKeyframe");
-    s.clearKeyframes = LocalizeString::get("client.ui.replay.clearKeyframes");
-    s.cameraPath = LocalizeString::get("client.ui.replay.cameraPath");
-    s.cameraPathHint = LocalizeString::get("client.ui.replay.cameraPathHint");
-    s.mapToggle = LocalizeString::get("client.ui.replay.map");
-    s.chase = LocalizeString::get("client.ui.replay.chase");
-    s.world = LocalizeString::get("client.ui.replay.world");
-    s.pov = LocalizeString::get("client.ui.replay.pov");
-    s.free = LocalizeString::get("client.ui.replay.free");
-    s.worldLoading = LocalizeString::get("client.ui.replay.worldLoading");
-    s.freeHint = LocalizeString::get("client.ui.replay.freeHint");
+    s.playNowHint = LocalizeString::get("client.ui.replay.playNowHint");
+    s.detailLength = LocalizeString::get("client.ui.replay.detailLength");
+    s.detailSize = LocalizeString::get("client.ui.replay.detailSize");
+    s.detailMarkers = LocalizeString::get("client.ui.replay.detailMarkers");
     return s;
 }
 
@@ -393,40 +400,44 @@ void ClickGUI::fillModules(ios::Frame& f) {
 }
 
 void ClickGUI::fillReplay(ios::Frame& f) {
-    auto& store = ReplayStore::get();
-    if (store.consumeError()) {
+    if (PacketReplay::consumeError()) {
         Ma4::getNotifications().push(LocalizeString::get("client.ui.replay.error").value());
     }
+    auto st = PacketReplay::status();
     f.replay.available = true;
-    f.replay.recording = store.isRecording();
-    f.replay.recordingSeconds = store.recordingSeconds();
-    f.replay.recordingMarkers = store.markerCount();
-    f.replay.list = store.list();
+    f.replay.recording = PacketReplay::isRecording();
+    f.replay.recordingSeconds = st.recordSeconds;
+    f.replay.recordingMarkers = st.recordMarkers;
+    for (auto const& e : PacketReplay::list()) {
+        ios::ReplayEntry r;
+        r.id = e.id;
+        r.title = e.title;
+        r.duration = e.duration;
+        r.sizeText = niceSize(e.bytes);
+        r.markers = e.markers;
+        r.subtitle = niceDuration(e.duration) + L"  \u00B7  " + r.sizeText;
+        if (e.markers > 0) r.subtitle += L"  \u00B7  \u2691 " + std::to_wstring(e.markers);
+        f.replay.list.push_back(std::move(r));
+    }
     f.replay.toggleRecording = []() {
-        ReplayStore::get().toggleRecording();
+        PacketReplay::toggleRecording();
     };
     f.replay.addMarker = []() {
-        ReplayStore::get().addMarker();
+        PacketReplay::addMarker();
     };
     f.replay.remove = [](uint64_t id) {
-        ReplayStore::get().remove(id);
+        PacketReplay::remove(id);
     };
-    f.replay.load = [](uint64_t id) {
-        return ReplayStore::get().load(id);
-    };
-    f.replay.openInMinecraft = [this](std::shared_ptr<ios::ReplayClip> clip) {
-        startReplayOpen(std::move(clip));
-    };
-    f.replay.playInMinecraft = [this](std::shared_ptr<ios::ReplayClip> clip) {
-        startReplayOpen(std::move(clip), true);
+    f.replay.playNow = [this](uint64_t id) {
+        startPlayNow(id);
     };
     f.replay.openBusy = replayOpen->busy.load();
     {
         std::lock_guard<std::mutex> lock(replayOpen->m);
         f.replay.openStatus = replayOpen->status;
         f.replay.openFailed = replayOpen->failed;
-    }    {
-        auto st = PacketReplay::status();
+    }
+    {
         auto& pb = f.replay.packet;
         pb.active = st.active;
         pb.loading = st.loading;
@@ -437,6 +448,7 @@ void ClickGUI::fillReplay(ios::Frame& f) {
         pb.duration = st.duration;
         pb.speed = st.speed;
         pb.name = st.name;
+        pb.markers = st.markers;
         pb.setPlaying = [](bool p) { PacketReplay::setPlaying(p); };
         pb.setSpeed = [](float v) { PacketReplay::setSpeed(v); };
         pb.seek = [](double v) { PacketReplay::seek(v); };
@@ -446,9 +458,11 @@ void ClickGUI::fillReplay(ios::Frame& f) {
     }
 }
 
-void ClickGUI::startReplayOpen(std::shared_ptr<ios::ReplayClip> clip, bool joinAfter) {
+void ClickGUI::startPlayNow(uint64_t id) {
     auto state = replayOpen;
-    if (!clip || state->busy.load()) return;
+    if (state->busy.load()) return;
+    const std::filesystem::path file = PacketReplay::pathFor(id);
+    if (file.empty()) return;
     if (replayOpenThread.joinable()) replayOpenThread.join(); // the previous job has finished (busy is false)
 
     state->busy = true;
@@ -457,63 +471,30 @@ void ClickGUI::startReplayOpen(std::shared_ptr<ios::ReplayClip> clip, bool joinA
         state->status = LocalizeString::get("client.ui.replay.openBusy");
         state->failed = false;
     }
-    replayOpenThread = std::thread([state, clip, joinAfter]() {
+    replayOpenThread = std::thread([state, file]() {
         std::wstring status;
         bool failed = false;
         try {
             namespace fs = std::filesystem;
             const fs::path worlds = replayexport::activeWorldsDir();
-            std::error_code pktEc;
-            const fs::path pktFile = clip->sourceFile.empty() ? fs::path() : PacketReplay::packetFileFor(fs::path(clip->sourceFile));
             if (worlds.empty()) {
                 status = LocalizeString::get("client.ui.replay.openNoFolder");
                 failed = true;
-            } else if (joinAfter && !pktFile.empty() && fs::exists(pktFile, pktEc)) {
-                // packet recording: an empty world is enough, the replayed packets bring terrain, mobs and players
-                replayexport::Options opt;
-                opt.folderName = L"Ma4Replay";
-                opt.playback = false;
-                opt.playerSkins = false;
-                opt.spawnFromClip = false;
-                ios::ReplayClip nothing;
-                auto res = replayexport::writeWorld(nothing, worlds, opt);
-                if (!res.ok) {
-                    status = replaceAll(LocalizeString::get("client.ui.replay.openFailed"), L"{}",
-                                        std::wstring(res.error.begin(), res.error.end()));
-                    failed = true;
-                } else {
-                    PacketReplay::writePending(pktFile);
-                    state->createdThisSession = true;
-                    failed = !requestGameRestart(
-                        [state](std::wstring const& text) {
-                            std::lock_guard<std::mutex> lock(state->m);
-                            state->status = text;
-                        },
-                        opt.folderName, status);
-                }
             } else {
-                replayexport::Options opt;
-                opt.folderName = L"Ma4Replay";
-                std::error_code ec;
-                const bool existed = fs::is_directory(worlds / opt.folderName, ec);
-                auto res = replayexport::writeWorld(*clip, worlds, opt);
+                // an empty world is enough: the replayed packets bring terrain, mobs and players
+                auto res = replayexport::writeEmptyWorld(worlds, L"Ma4Replay", L"Ma4 Replay");
                 if (!res.ok) {
                     status = replaceAll(LocalizeString::get("client.ui.replay.openFailed"), L"{}",
                                         std::wstring(res.error.begin(), res.error.end()));
                     failed = true;
-                } else if (joinAfter) {
-                    state->createdThisSession = true; // the game is restarted anyway
+                } else {
+                    PacketReplay::writePending(file);
                     failed = !requestGameRestart(
                         [state](std::wstring const& text) {
                             std::lock_guard<std::mutex> lock(state->m);
                             state->status = text;
                         },
-                        opt.folderName, status);
-                } else if (existed && !state->createdThisSession) {
-                    status = LocalizeString::get("client.ui.replay.openDone");
-                } else {
-                    state->createdThisSession = true;
-                    status = LocalizeString::get("client.ui.replay.openRestart");
+                        L"Ma4Replay", status);
                 }
             }
         } catch (std::exception const& e) {
@@ -613,26 +594,6 @@ bool ClickGUI::fillDetail(uint64_t id, ios::ModuleDetail& d) {
 // A throwing frame must never take the game with it (an exception that escapes the overlay event leaves Direct2D with
 // open layers and kills the whole HUD) and must never leave the menu half drawn: the frame is abandoned, the toolkit is
 // unwound, and after repeated failures the toolkit state is rebuilt from scratch.
-namespace {
-    // Held movement keys for the replay viewer's free camera (the menu swallows the key events, the key state is still readable).
-    uint32_t pollMoveKeys() {
-        HWND fg = GetForegroundWindow();
-        DWORD pid = 0;
-        if (fg) GetWindowThreadProcessId(fg, &pid);
-        if (pid != GetCurrentProcessId()) return 0;
-        auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
-        uint32_t m = 0;
-        if (down('W')) m |= ios::kMoveForward;
-        if (down('S')) m |= ios::kMoveBack;
-        if (down('A')) m |= ios::kMoveLeft;
-        if (down('D')) m |= ios::kMoveRight;
-        if (down(VK_SPACE)) m |= ios::kMoveUp;
-        if (down(VK_SHIFT)) m |= ios::kMoveDown;
-        if (down(VK_CONTROL)) m |= ios::kMoveFast;
-        return m;
-    }
-} // namespace
-
 void ClickGUI::onRender(Event&) {
     try {
         renderFrame();
@@ -655,7 +616,6 @@ void ClickGUI::reportRenderFailure(char const* what) {
 
     if (renderFailures == 3) {
         // drop every cached resource and animation: a bad cache entry is the usual reason for a frame to keep failing
-        shell.releaseDeviceResources();
         ui.releaseDeviceResources();
         shell.reset(true);
     } else if (renderFailures >= 30) {
@@ -708,7 +668,6 @@ void ClickGUI::renderFrame() {
     in.rightPressed = justClicked[1];
     in.wheel = pendingWheel;
     in.dt = rend.getDeltaTime() * 0.017f;
-    in.move = pollMoveKeys();
     pendingWheel = 0.f;
 
     const bool rtl = Ma4::get().getL10nData().isSelectedLanguageRightToLeft();
@@ -767,7 +726,6 @@ void ClickGUI::onInit(Event&) {
 }
 
 void ClickGUI::onCleanup(Event&) {
-    shell.releaseDeviceResources();
     ios::Ui::get().releaseDeviceResources();
 }
 

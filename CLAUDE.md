@@ -30,79 +30,80 @@ Run from a VS developer prompt (or via `vcvars64.bat`) with MinGW's `ld.exe` on 
 CMake caches absolute paths: if this folder is moved / renamed, delete `out/` first.
 
 ## Layout
-
 - `src/client/screen/ios/` - game-independent iOS 26 "Liquid Glass" UI toolkit (`IosUi` controls, `IosGlass.cpp` glass
   material / springs / glass buttons / scroll edge), the Settings-app shell (`IosShell`, replay pages in
   `IosShellReplay.cpp`, shared layout in `IosShellCommon.h`), data model + text input. `IosBridge` connects it to the
   renderer / settings. HUD plates use `feature/module/GlassPlate.h` (works with a bare device context).
 - `src/client/screen/screens/ClickGUI.*` - adapter between modules / settings / plugins and the shell.
-- `src/client/misc/ReplayStore.*`, `ReplayTerrain.*` - replay recorder, `.ma4replay` files, terrain map sampler.
 - `launcher/` - `Ma4Launcher.exe` (lock-screen style launcher: clock, "Ma4" title, wallpaper, Play). It must stay
   **outside `src/`** (everything in `src/` is compiled into the DLL). It compiles `IosUi.cpp` + `IosGlass.cpp` for its
   controls, reads the version from `src/client/Ma4.h` (CMake), and its resources (icon, logo) are compiled by a custom
   `rc.exe` command because the MSYS2 CMake has no `cmcldeps` for Ninja + RC. `Ma4Launcher.exe --render out.png` draws
   a frame without a window (use it to check the launcher visually). `launcher/OpenWorld.*` restarts the game straight into
   a world (`--open-world <folder> [--no-inject]`, `--serve` = windowless helper, `ma4launcher:` protocol registered in HKCU);
-  it is driven by the replay viewer's "Play now" through `src/client/misc/OpenWorldRequest.h` (header-only request / ack
+  it is driven by the Replay page's "Play now" through `src/client/misc/OpenWorldRequest.h` (header-only request / ack
   files in `%LOCALAPPDATA%\ma4\Launcher`, shared by DLL and launcher). The `minecraft://?load=<folder>` link only works on
   a cold start (ignored while the game runs), which is why the game has to be closed and started again.
-- `src/client/screen/ios/IosReplay3D.*`, `IosShellReplay3D.cpp` - the replay viewer's 3D page: a software height-field renderer
-  (voxel-space rays, parallel columns) over the recorded terrain chunks + projection of the path / players on top. Game
-  independent; `harness --bench3d` times it, scenes 22-24 show it.
-- `src/client/screen/ios/IosWorldAssets.*`, `IosReplayWorld.*`, `IosShellReplayWorld.cpp` - the replay viewer's **World**
-  view: block classification + texture loader (reads the user's installed `vanilla*` resource packs, the active / other
-  resource packs and behavior-pack custom blocks, async), the entity model loader (`buildModels`: Bedrock geometry + client
-  entity + texture of every recorded entity type, player model for skins), the CPU voxel ray caster (`WorldScene`, textured
-  model boxes for players / mobs) and the viewer page with the Chase / POV / Free cameras. `client/misc/ReplayWorld.*` is
-  the recorder (16^3 sections via `BlockSource::getBlock`, SEH guarded, per-tick budget); skins + entity type names are
-  recorded by `ReplayStore` (file format v4). Game independent except the recorders; `tools/ui-harness/worldtest.exe` renders
-  a synthetic world with made-up skins and real models, harness scenes 25-27 the viewer. Do not name variables `near` /
-  `far` (windows.h macros): the harness does not include windows.h in those files, the DLL does. Bedrock model gotchas:
-  `bind_pose_rotation` is not inherited by child bones, `rotation` is; a geometry without a texture size uses the texture's
-  own size; pick the body texture of a client entity ("default" / "base...", not the alphabetically first key).
-- `src/client/misc/ReplayWorldExport.*`, `ReplayWorldTemplate.h` - "Open in Minecraft": writes a recording as a real Bedrock
-  world folder (level.dat 8-byte header + LE NBT, LevelDB written as a WAL: MANIFEST + one `000003.log` of WriteBatch
-  records, chunk keys 0x2B Data3D / 0x2F subchunks v9, a script behavior pack that spawns / teleports the recorded mobs,
-  a world resource pack + custom entities `ma4:player_<n>` for the recorded player skins; the packs must keep the
-  working add-on format: entity `format_version` 1.21.90, `min_engine_version` [1,21,90], `events`, `entity_alphatest`,
-  pack icon + texts, BP -> RP dependency, otherwise the game silently drops them).
-  `ReplayWorldTemplate.h` is generated from a game-made world (level.dat + bookkeeping keys; see the comments in the
-  file, do not hand edit). The world is always the fixed folder `Ma4Replay` (refilled in place, the game only lists
-  folders that existed at start). Game independent; `tools/ui-harness/worldexport.exe` writes one from a synthetic clip.
-  `ClickGUI::startReplayOpen` runs it on a worker thread. Playback controls: a clock item (hotbar slot 8) opens an
-  `@minecraft/server-ui` menu (play/pause, skip, speed, seek, follow camera), or `/scriptevent ma4:pause|play|toggle|restart|
-  seek <s>|skip <s>|speed <x>|menu|follow <track> [pov]`. Player animation: the exporter precomputes walk amplitude / phase /
-  pose per sample (`Sample`), the script interpolates them into the entity properties `ma4:walk` / `ma4:phase` (**float
-  defaults must be written `0.0`**, an integer default makes the game drop the whole property set) and `ma4:pose` / `ma4:use`;
-  additive animations look / walk / pose in `kindClientJson`. Pack versions stay `[1, 0, 0]` (a per-export version made the
-  game drop both packs on a cold start). Entities are tagged `ma4_replay` + a per-run id and stale ones are swept at start.
-  The script body is ~13 KB inside one MSVC string literal (limit ~16380) - split it before adding more.
-- `src/client/misc/PacketProbe.*`, `PacketReplay.*` - **packet replay** (v1.10): the recording is played by the game itself.
-  `PacketProbe` hooks the `read` vtable slot of every packet class (ids 1..255; `Packet` vtable [1] getId, [5] write, [9]
-  read(Result*, ReadOnlyBinaryStream&, ctx); stream +0x28 data ptr, +0x30 size, +0x38 read pos), feeds the bytes to
-  `PacketReplay::onPacket` and can **inject** a packet: `injectRaw(id, bytes)` = createPacket + read from a fake stream
-  (copied from the template of a real one) + the original per-id `PacketHandlerDispatcherInstance_handle` called directly
-  (so our own drop filter does not see it). `PacketReplay` keeps an always-on mirror (chunk packets <=160 MB, player list,
-  latest SetTime, live entities by unique id with their AddActor bytes), snapshots it when a recording starts, stores the
-  stream of selected ids + self-pose pseudo packets (id 0xF001, 50 ms) and writes `<clip>.ma4pkt` (36-byte header "M4PK" +
-  XPRESS_HUFF records `[t u32][id u16][len u32][bytes]`, Cabinet.lib). Playback runs on the level tick (`onTick` from
-  `MultiPlayerLevel__subTick`): drops the local server's 0x3A / 0xAE / 0xA1, injects the snapshot (LevelChunk first, SubChunk
-  0xAE last, <=96 packets per tick; chunks are never re-injected into a world that already holds them - that leaves holes),
-  then the stream; entity ids are shifted by 0x10000000 (`remapIds`); play / pause / speed / seek / follow-camera commands
-  come through a mutex-protected queue (menu card in `IosShellReplay.cpp` `drawPacketCard`, keys P / arrows / F). `Play now`
-  = empty Ma4Replay world + `pending-replay.txt` (path, ms, writer pid: only the *next* game process consumes it) + restart.
-  Layouts of AddPlayer / Animate remaps are assumed from the protocol (not verified in game, no player data was recorded).
-  Dev commands exist only with `%LOCALAPPDATA%\ma4\probe.flag` (`probe.cmd`: stat, capon/capoff, save/load, tp, drop, rec,
-  pkplay <path>, pkstop, pkseek <s>). Packet ids seen on 1.26.65: 0x0A SetTime, 0x0B StartGame, 0x0D AddActor, 0x0E RemoveActor,
-  0x3A LevelChunk (sub-chunk request mode), 0x6F MoveActorDelta, 0xA1 CorrectPlayerMovePrediction, 0xAE SubChunk.
-- `src/client/misc/ReplayFile.*` - `.ma4replay` file I/O (format v5: per-frame `selfPose`, per-entity `pose`; reads v1-v4);
-  `ReplayStore` only records. `ReplayBlockStandIn.h` maps server-only blocks to a vanilla look-alike for the export.
-  Poses come from `Actor::getStatusFlag` (ids are Bedrock ActorFlags: 1 sneak, 2 riding, 3 sprint, 4 using item, 11 baby,
-  32 gliding, 56 swimming - not verified in game) and the local `MoveInputComponent`.
-- `launcher/OpenWorld.*` also owns `ensureReplayPlaceholder()` (empty `Ma4Replay` world written before the game starts, also
-  `Ma4Launcher.exe --ensure-placeholder`) so "Open in Minecraft" can fill it in place without a restart; this is why the
-  launcher compiles `ReplayWorldExport.cpp`. Testing without the DLL: `tools/ui-harness/worldexport.exe <worlds-dir> 3
-  Ma4Replay [--clip file]` with the game closed (the game saves the open world on exit and would mix old entities in).
+- `src/client/misc/ReplayWorldExport.*`, `ReplayWorldTemplate.h` - only `writeEmptyWorld` (+ `isReplayWorld`,
+  `activeWorldsDir`): the empty `Ma4Replay` world the packets are replayed into (level.dat 8-byte header + LE NBT, an
+  empty LevelDB written as a WAL, a marker file; it refuses to overwrite a folder that is not marked as a replay world).
+  `ReplayWorldTemplate.h` is generated from a game-made world (see the comments in the file, do not hand edit). The
+  world is always the fixed folder `Ma4Replay` (refilled in place, the game only lists folders that existed at start).
+  Game independent; the launcher compiles it too.
+- `src/client/misc/PacketProbe.*`, `PacketReplay.*` - **packet replay**, the only replay (v1.11; the 2D map / 3D / World
+  viewers and the `.ma4replay` recorder are gone): the recording is played by the game itself. `PacketProbe` hooks the
+  `read` vtable slot of every packet class (ids 1..255; `Packet` vtable [1] getId, [5] write, [9] read(Result*,
+  ReadOnlyBinaryStream&, ctx); stream +0x28 data ptr, +0x30 size, +0x38 read pos), feeds the bytes to
+  `PacketReplay::onPacket` and can **inject** a packet: `injectRaw(id, bytes)` = createPacket + `remapIds` (entity ids
+  +0x10000000; PlayerList / AddPlayer UUIDs are salted, see ReplayCodec) + read from a fake stream (copied from the
+  template of a real one) + the original per-id `PacketHandlerDispatcherInstance_handle` called directly (so our own
+  drop filter does not see it).
+  `PacketReplay` keeps an always-on mirror (chunk packets <=160 MB, player list per UUID, SetTime, live entities by
+  unique id with their AddActor bytes, the raw StartGame and ItemRegistry), snapshots it when a recording starts, stores
+  the stream of selected ids + pseudo packets and writes `<clip>.ma4pkt`: **format v2** = 44-byte header ("M4PK",
+  version, snapCount, count, durationMs, rawSize u64, compSize u64, markers u32, reserved; v1 = 36 bytes is still read)
+  + XPRESS_HUFF (Cabinet.lib) records `[t u32][id u16][len u32][bytes]`. Pseudo packets (id >= 0xF000, never injected):
+  0xF001 recorder pose every 50 ms (x y z feet, yaw, pitch, headYaw, u32 mask: sneak 1, sprint 2, use 4, glide 8, swim
+  16), 0xF002 marker, 0xF003 recorder ids, 0xF010 raw StartGame, 0xF011 raw ItemRegistry.
+  Playback runs on the level tick (`onTick` from `MultiPlayerLevel__subTick`): drops the local server's 0x3A / 0xAE /
+  0xA1, injects the snapshot (LevelChunk first, SubChunk 0xAE last, <=96 packets per tick; chunks are never re-injected
+  into a world that already holds them in this session - that leaves holes), then the stream. Every packet goes through
+  `rcodec::Rewriter` (items by name into the local registry, server-only blocks to a vanilla stand-in). The recorder
+  gets an **avatar** (PlayerList entry + AddPlayer from his own record, SetActorData flags, MoveActorAbsolute from the
+  pose stream; invisible while the camera follows). Seeking back or stopping removes everything the replay added
+  (`removeLive`: RemoveActor + PlayerList remove) and starts from the snapshot again. play / pause / speed / seek /
+  follow-camera / marker commands come through a mutex-protected queue (card in `IosShellReplay.cpp` `drawPacketCard`
+  with marker flags on the seek bar, keys P / arrows / F, `ReplayRecorder` module keys record / marker). `Play now` =
+  `writeEmptyWorld` + `pending-replay.txt` (path, ms, writer pid: only the *next* game process consumes it) + the
+  launcher restarts the game into `Ma4Replay`.
+  Dev commands exist only with `%LOCALAPPDATA%\ma4\probe.flag` (`probe.cmd`: stat, capon/capoff, save/load, tp, drop,
+  rec, pkplay <path>, pkstop, pkseek <s>); `pkplay` works in any singleplayer world, which is the quick way to test
+  playback. Packet ids seen on 1.26.65: 0x0A SetTime, 0x0B StartGame, 0x0C AddPlayer, 0x0D AddActor, 0x0E RemoveActor,
+  0x12 MoveActorAbsolute, 0x3A LevelChunk (sub-chunk request mode), 0x3F PlayerList, 0x6F MoveActorDelta, 0xA1
+  CorrectPlayerMovePrediction, 0xA2 ItemRegistry, 0xAE SubChunk. Verified in the game (singleplayer): record, list, Play
+  now (also from inside `Ma4Replay`), terrain, mobs, avatar walking, seek back / stop cleanup, a recording of the Hive
+  hub with ~30 players with skins and name tags. A crash found there: two players with one UUID (the recorder replaying
+  his own recording) - hence the salt.
+- `src/client/misc/ReplayCodec.*`, `ReplayBlockStandIn.h`, `ReplayBlockTable.h` - game independent knowledge of the
+  packets a replay edits (layouts of 1.26.x taken from real recordings): PlayerList / AddPlayer (split per record, ids
+  shifted, UUID salted: XOR 0xA5 of its last 8 bytes, an involution), ItemV4 stacks (MobEquipment, MobArmorEquipment,
+  AddItemActor, AddPlayer held item: numeric item ids are per server, so recorded id -> name -> local id through both
+  ItemRegistry packets; an item the local game lacks becomes a vanilla stand-in chosen from its name, paper by default,
+  armor without a match becomes air), blocks (LevelChunk 0x3A, SubChunk 0xAE, UpdateBlock 0x15, UpdateBlockSynced 0x6E,
+  UpdateSubChunkBlocks 0xAC: a runtime id is the FNV-1a32 of the little-endian NBT of {name, states sorted}; only ids
+  that are provably unknown (|id| >= 65536 and not in `kKnownBlocks`, or a persistent palette name with a server
+  namespace) are replaced, by `ReplayBlockStandIn.h`), StartGame / ItemRegistry parsing, builders for the avatar
+  packets. `ReplayBlockTable.h` (340 KB) is generated by `tools/replay-codec-test/gen/gentable.py` from
+  PrismarineJS/minecraft-data `data/bedrock/<version>/blockStates.json` (put it next to the script) plus the ids seen in
+  1.26.65 singleplayer packets: never edit it by hand, regenerate it when the game's blocks change (a vanilla block
+  missing from the table would be replaced by stone). `tools/replay-codec-test` (`build.bat` from a VS prompt ->
+  `out\codectest.exe`) runs the codec over every `%LOCALAPPDATA%\ma4\Replays\*.ma4pkt`: every packet it understands must
+  parse to its last byte, survive the shift round trip, the rewriter must be idempotent; run it after touching the
+  codec.
+- `launcher/OpenWorld.*` also owns `ensureReplayPlaceholder(force)` (empty `Ma4Replay` world written before the game
+  starts, also `Ma4Launcher.exe --ensure-placeholder`). With `force` it is written again once the game has been closed
+  for a restart into `Ma4Replay`: "Play now" pressed inside the replay world itself wrote the world while the game still
+  had it open, and the game's save on exit brought the old replayed chunks back.
 - `src/client/misc/HomeReplayButton.*` - the "Replay" button over Minecraft's home screen (member of `ScreenManager`): the
   RenderLayerEvent names the screens drawn this frame (`start_screen` = home, logged once per name), the RenderOverlayEvent
   draws `ios::drawHomeReplayButton` (IosCards.cpp), a left press on it is swallowed in the ClickEvent and opens
@@ -124,3 +125,4 @@ CMake caches absolute paths: if this folder is moved / renamed, delete `out/` fi
   (SpotifyHUD, the plugin registry). Code that draws from inside another toolkit frame (a HUD preview in the menu) must
   check `Ui::inFrame()` instead of calling `beginFrame()` again.
 - Game hooks / signatures (`src/mc`, `src/client/memory`) are version specific and cannot be verified without the game.
+

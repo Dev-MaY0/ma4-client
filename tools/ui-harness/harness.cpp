@@ -4,9 +4,7 @@
 #include <windows.h>
 
 #include "client/screen/ios/IosCards.h"
-#include "client/screen/ios/IosReplay3D.h"
 #include "client/screen/ios/IosShell.h"
-#include "world_synth.h"
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -194,147 +192,55 @@ struct Fake {
 } fake;
 
 static bool g_recording = false;
-static bool g_replayViewer = false;
-static bool g_replay3d = false;
-static float g_cam3d[3] = { 0.f, 34.f, 28.f }; // yaw offset, pitch down, distance
-static bool g_world = false;                   // the clip carries recorded blocks: the viewer's World view
-static int g_worldCam = 0;                     // 0 chase, 1 POV, 2 free
-
-// surface height of the synthetic world (the same formula the terrain chunks below are built from)
-static float syntheticTop(float wx, float wz) {
-    float h = 66.f + 16.f * std::sin(wx * 0.019f) * std::cos(wz * 0.016f) + 7.f * std::sin(wx * 0.06f + wz * 0.045f) +
-              2.5f * std::sin(wx * 0.23f) * std::sin(wz * 0.21f);
-    return std::max(62.f, std::floor(h));
-}
-
-static std::shared_ptr<ReplayClip> makeClip() {
-    auto clip = std::make_shared<ReplayClip>();
-    clip->title = L"2026-11-10  14:22:05";
-    const int n = 1200;
-    clip->duration = n * 0.05f;
-    for (int i = 0; i < n; ++i) {
-        ReplayFrame fr;
-        fr.t = i * 0.05f;
-        float a = i * 0.012f;
-        fr.px = 120.f * std::cos(a) + 30.f * std::cos(a * 3.f);
-        fr.pz = 80.f * std::sin(a) + 20.f * std::sin(a * 2.f);
-        fr.py = syntheticTop(fr.px, fr.pz) + 1.f; // standing on the surface
-        fr.yaw = a * 57.29f + 90.f;
-        for (int k = 0; k < 6; ++k) {
-            ReplayEntity e;
-            e.id = 100 + k;
-            e.player = k < 2;
-            e.name = k < 2 ? (k == 0 ? L"Steve" : L"Alex") : L"";
-            e.x = fr.px + 14.f * std::cos(a * 0.5f + k) + k * 5.f;
-            e.z = fr.pz + 12.f * std::sin(a * 0.6f + k * 2.f) - k * 4.f;
-            e.y = syntheticTop(e.x, e.z) + 1.f;
-            fr.entities.push_back(e);
-        }
-        clip->frames.push_back(fr);
-    }
-    // synthetic terrain: rolling hills with water, sand, grass, forest, rock and snow
-    for (int cz = -12; cz < 12; ++cz) {
-        for (int cx = -14; cx < 14; ++cx) {
-            ReplayTerrainChunk ch;
-            ch.cx = cx;
-            ch.cz = cz;
-            for (int lz = 0; lz < 16; ++lz) {
-                for (int lx = 0; lx < 16; ++lx) {
-                    float wx = static_cast<float>(cx * 16 + lx), wz = static_cast<float>(cz * 16 + lz);
-                    float h = 66.f + 16.f * std::sin(wx * 0.019f) * std::cos(wz * 0.016f) + 7.f * std::sin(wx * 0.06f + wz * 0.045f) +
-                              2.5f * std::sin(wx * 0.23f) * std::sin(wz * 0.21f);
-                    int hi = static_cast<int>(std::floor(h));
-                    uint8_t r, g, b;
-                    if (h < 62.f) {
-                        float depth = std::min(12.f, 62.f - h);
-                        float f = 1.f - depth * 0.035f;
-                        r = static_cast<uint8_t>(52 * f), g = static_cast<uint8_t>(98 * f), b = static_cast<uint8_t>(214 * f);
-                        hi = 62;
-                    } else if (h < 64.f) {
-                        r = 219, g = 207, b = 142;
-                    } else if (h < 84.f) {
-                        bool tree = std::sin(wx * 0.9f + wz * 1.3f) * std::sin(wx * 0.37f - wz * 0.5f) > 0.78f;
-                        if (tree) {
-                            r = 52, g = 120, b = 36;
-                            hi += 5;
-                        } else {
-                            r = 88, g = 148, b = 56;
-                        }
-                    } else if (h < 92.f) {
-                        r = 125, g = 125, b = 125;
-                    } else {
-                        r = 249, g = 254, b = 254;
-                    }
-                    size_t i = static_cast<size_t>(lz * 16 + lx);
-                    ch.rgb[i * 3] = r;
-                    ch.rgb[i * 3 + 1] = g;
-                    ch.rgb[i * 3 + 2] = b;
-                    ch.height[i] = static_cast<int16_t>(hi);
-                }
-            }
-            clip->terrain.push_back(ch);
-        }
-    }
-    clip->markers.push_back({ 14.f, clip->frames[280].px, clip->frames[280].pz });
-    clip->markers.push_back({ 36.f, clip->frames[720].px, clip->frames[720].pz });
-    return clip;
-}
-
-// A recording with blocks: the player walks a loop around the synthetic world's house (inside the recorded area)
-static std::shared_ptr<ReplayClip> makeWorldClip() {
-    auto clip = std::make_shared<ReplayClip>();
-    clip->title = L"2026-11-10  14:22:05";
-    static std::shared_ptr<ReplayWorld> world = synth::makeWorld();
-    clip->world = *world;
-    clip->terrain = makeClip()->terrain; // so that the 3D / World / Map chips are all there
-    // skins of the recorded players (original test skins) and the names of the mob types, as the recorder stores them
-    clip->selfName = L"Alpha";
-    clip->skins.push_back(synth::makeSkin(0, false, L"Alpha"));
-    clip->skins.push_back(synth::makeSkin(1, true, L"Beta"));
-    clip->entityTypes = { { 12u, "minecraft:pig" }, { 13u, "minecraft:cow" }, { 14u, "minecraft:zombie" }, { 15u, "minecraft:sheep" } };
-    const int n = 1200;
-    clip->duration = n * 0.05f;
-    for (int i = 0; i < n; ++i) {
-        ReplayFrame fr;
-        fr.t = i * 0.05f;
-        const float a = i * 0.012f;
-        fr.px = 12.f + 22.f * std::cos(a);
-        fr.pz = -2.f + 22.f * std::sin(a);
-        fr.py = static_cast<float>(synth::terrainHeight(static_cast<int>(std::floor(fr.px)), static_cast<int>(std::floor(fr.pz)))) + 1.f;
-        fr.yaw = a * 57.29f + 180.f; // walking along the loop: forward is the tangent
-        fr.pitch = 8.f;
-        for (int k = 0; k < 6; ++k) {
-            ReplayEntity e;
-            e.id = 100 + k;
-            e.type = k < 2 ? 319u : 10u + static_cast<uint32_t>(k);
-            e.player = k < 2;
-            e.name = k < 2 ? (k == 0 ? L"Beta" : L"Nobody") : L""; // "Nobody" has no recorded skin: the game's default one is used
-            e.x = fr.px + 5.f * std::cos(a * 0.5f + k * 1.7f) + k * 1.5f;
-            e.z = fr.pz + 5.f * std::sin(a * 0.6f + k * 2.f) - k;
-            e.y = static_cast<float>(synth::terrainHeight(static_cast<int>(std::floor(e.x)), static_cast<int>(std::floor(e.z)))) + 1.f;
-            e.yaw = 40.f * k;
-            fr.entities.push_back(e);
-        }
-        clip->frames.push_back(fr);
-    }
-    clip->markers.push_back({ 14.f, 20.f, -6.f });
-    return clip;
-}
+static bool g_replayDetail = false; // the page of one recording (Play now / Delete)
+static int g_packet = 0;            // 0 none, 1 playing, 2 paused / fast, 3 loading: the controls card of a running replay
 
 static void buildFrame(Frame& f, Env& e, bool hudPreview) {
     f.replay.available = true;
     f.replay.recording = g_recording;
     f.replay.recordingSeconds = 83.f;
     f.replay.recordingMarkers = g_recording ? 2 : 0;
-    f.replay.list = { { 11, L"2026-11-10  14:22:05", L"1:00  \u00B7  1.4 MB  \u00B7  2" }, { 12, L"2026-11-09  21:03:48", L"8:12  \u00B7  9.8 MB" } };
-    f.replay.load = [](uint64_t) { return g_world ? makeWorldClip() : makeClip(); };
+    {
+        ReplayEntry a;
+        a.id = 11;
+        a.title = L"2026-11-10  14:22:05";
+        a.duration = 60.f;
+        a.sizeText = L"1.4 MB";
+        a.markers = 2;
+        a.subtitle = L"1:00  ·  1.4 MB  ·  ⚑ 2";
+        ReplayEntry b;
+        b.id = 12;
+        b.title = L"2026-11-09  21:03:48";
+        b.duration = 492.f;
+        b.sizeText = L"9.8 MB";
+        b.subtitle = L"8:12  ·  9.8 MB";
+        f.replay.list = { a, b };
+    }
     f.replay.toggleRecording = [] {};
     f.replay.addMarker = [] {};
     f.replay.remove = [](uint64_t) {};
-    f.replay.openInMinecraft = [](std::shared_ptr<ios::ReplayClip>) {};
-    f.replay.playInMinecraft = [](std::shared_ptr<ios::ReplayClip>) {};
-    f.replay.openStatus = L"Restarting Minecraft into the replay. This takes about half a minute.";
-    f.version = L"v1.10.0";
+    f.replay.playNow = [](uint64_t) {};
+    f.replay.openStatus = g_replayDetail ? L"Restarting Minecraft into the replay. This takes about half a minute." : L"";
+    if (g_packet) {
+        auto& pb = f.replay.packet;
+        pb.active = g_packet != 3;
+        pb.loading = g_packet == 3;
+        pb.playing = g_packet == 1;
+        pb.hasSelf = true;
+        pb.follow = g_packet == 2;
+        pb.time = g_packet == 1 ? 83.f : 150.f;
+        pb.duration = 240.f;
+        pb.speed = g_packet == 2 ? 4.f : 1.f;
+        pb.name = L"ma4-replay-20261110-142205";
+        pb.markers = { 40.f, 95.f, 170.f, 215.f };
+        pb.setPlaying = [](bool) {};
+        pb.setSpeed = [](float) {};
+        pb.seek = [](double) {};
+        pb.skip = [](double) {};
+        pb.setFollow = [](bool) {};
+        pb.stop = [] {};
+    }
+    f.version = L"v1.11.0";
     f.str.appName = L"ma4";
     f.logo = e.logo.Get();
     struct M {
@@ -556,12 +462,7 @@ static void renderScenario(Env& e, const wchar_t* out, bool light, bool bright, 
     Palette pal = Palette::make(light ? Appearance::Light : Appearance::Dark, Col(light ? 0.f : 10.f / 255.f, light ? 122.f / 255.f : 132.f / 255.f, 1.f, 1.f));
 
     if (detail) shell.pushDetail(102);
-    if (g_replayViewer) {
-        shell.pushReplay(11);
-        if (g_replay3d) shell.viewerSet3D(true, g_cam3d[0], g_cam3d[1], g_cam3d[2]);
-        if (g_world) shell.viewerSetWorld(g_worldCam, g_cam3d[0], g_cam3d[1], g_cam3d[2]);
-        if (g_world && g_worldCam == 2) shell.viewerSetFreeCam(2.f, 76.f, -40.f, 12.f, -22.f);
-    }
+    if (g_replayDetail) shell.pushReplay(11);
     bool didPop = false, didSheet = false;
     for (int i = 0; i < frames; ++i) {
         e.ctx->BeginDraw();
@@ -598,8 +499,6 @@ static void renderScenario(Env& e, const wchar_t* out, bool light, bool bright, 
                 }
             }
         }
-        if (g_replayViewer && i == frames - 50) shell.viewerSeek(g_world ? 20.f : 34.f, false);
-        if (g_world) Sleep(14); // texture loader and render jobs run on their own threads
         shell.frame(ui, screen, f, true);
         ui.endFrame();
         HRESULT hr = e.ctx->EndDraw();
@@ -628,7 +527,7 @@ static void syncGpu(Env& e) {
     }
 }
 
-static void bench(Env& e, const char* label, Section sec, bool detail, bool blur, bool withUi, int frames, bool viewer = false) {
+static void bench(Env& e, const char* label, Section sec, bool detail, bool blur, bool withUi, int frames, bool replayDetail = false) {
     Shell shell;
     Frame f;
     buildFrame(f, e, true);
@@ -648,7 +547,7 @@ static void bench(Env& e, const char* label, Section sec, bool detail, bool blur
     float scale = Shell::computeScale(screen);
     Palette pal = Palette::make(Appearance::Dark, Col(10.f / 255.f, 132.f / 255.f, 1.f, 1.f));
     if (detail) shell.pushDetail(102);
-    if (viewer) shell.pushReplay(11);
+    if (replayDetail) shell.pushReplay(11);
 
     const int warm = 60;
     LARGE_INTEGER fq, t0, t1, c0, c1;
@@ -711,7 +610,7 @@ static void runBench(Env& e) {
     bench(e, "scene + blur + menu (detail)", Section::All, true, true, true, n);
     bench(e, "scene + blur + menu (settings)", Section::Settings, false, true, true, n);
     bench(e, "scene + blur + menu (replay)", Section::Replay, false, true, true, n);
-    bench(e, "scene + blur + replay viewer", Section::Replay, false, true, true, n, true);
+    bench(e, "scene + blur + replay detail", Section::Replay, false, true, true, n, true);
 }
 
 
@@ -928,43 +827,7 @@ static void loadLogo(Env& e, const wchar_t* path) {
     if (bmp) bmp.As(&e.logo);
 }
 
-// --bench3d: time of one software render of the replay 3D view
-static void bench3d() {
-    auto clip = makeClip();
-    Terrain3D terrain;
-    LARGE_INTEGER fq, a, b;
-    QueryPerformanceFrequency(&fq);
-    QueryPerformanceCounter(&a);
-    terrain.build(clip->terrain);
-    QueryPerformanceCounter(&b);
-    std::printf("terrain build: %zu chunks, %.2f ms\n", clip->terrain.size(), static_cast<double>(b.QuadPart - a.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart));
-    const int sizes[][2] = { { 480, 270 }, { 640, 360 }, { 720, 405 }, { 960, 540 } };
-    for (auto& sz : sizes) {
-        Image3D img;
-        img.resize(sz[0], sz[1]);
-        Cam3D cam;
-        cam.x = 0.f, cam.z = 0.f, cam.y = 90.f, cam.yaw = 20.f, cam.pitch = -30.f;
-        render3D(terrain, cam, img, 340.f, true); // warm up the thread pool
-        double total = 0.0, worst = 0.0;
-        const int n = 60;
-        for (int i = 0; i < n; ++i) {
-            cam.yaw = 20.f + i * 3.f;
-            QueryPerformanceCounter(&a);
-            render3D(terrain, cam, img, 340.f, true);
-            QueryPerformanceCounter(&b);
-            double ms = static_cast<double>(b.QuadPart - a.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart);
-            total += ms;
-            worst = std::max(worst, ms);
-        }
-        std::printf("render3D %dx%d: avg %.2f ms, worst %.2f ms\n", sz[0], sz[1], total / n, worst);
-    }
-}
-
 int wmain(int argc, wchar_t** argv) {
-    if (argc > 1 && std::wstring(argv[1]) == L"--bench3d") {
-        bench3d();
-        return 0;
-    }
     Env e;
     if (argc > 1 && std::wstring(argv[1]) == L"--bench") {
         if (argc > 3) {
@@ -994,39 +857,19 @@ int wmain(int argc, wchar_t** argv) {
     g_recording = true;
     renderScenario(e, p(L"12_replay_recording.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0);
     g_recording = false;
-    g_replayViewer = true;
-    renderScenario(e, p(L"13_replay_viewer.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
-    renderScenario(e, p(L"14_replay_viewer_light.png").c_str(), true, true, Section::Replay, false, -1, false, 1500, 900, 0, 120);
-    g_replay3d = true;
-    g_cam3d[0] = 24.f, g_cam3d[1] = 30.f, g_cam3d[2] = 30.f;
-    renderScenario(e, p(L"22_replay3d.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
-    g_cam3d[0] = 160.f, g_cam3d[1] = 52.f, g_cam3d[2] = 90.f;
-    renderScenario(e, p(L"23_replay3d_high.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
-    renderScenario(e, p(L"24_replay3d_light.png").c_str(), true, true, Section::Replay, false, -1, false, 1500, 900, 0, 120);
-    g_replay3d = false;
-    g_world = true;
-    g_worldCam = 0;
-    g_cam3d[0] = 200.f, g_cam3d[1] = 24.f, g_cam3d[2] = 13.f;
-    renderScenario(e, p(L"25_world_chase.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 150);
-    g_worldCam = 1;
-    g_cam3d[0] = 0.f, g_cam3d[1] = 18.f, g_cam3d[2] = 9.f;
-    renderScenario(e, p(L"26_world_pov.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 150);
-    g_worldCam = 2;
-    renderScenario(e, p(L"27_world_free.png").c_str(), true, true, Section::Replay, false, -1, false, 1500, 900, 0, 150);
-    g_world = false;
-    // a real click (press + release) on the "3D" chip of the 2D viewer must switch it to 3D, and a second click on the
-    // camera chip must change the camera (the pan / zoom drag of the canvas must not swallow the click)
-    g_press = true;
-    g_release = true;
-    renderScenario(e, p(L"28_click_3d_chip.png").c_str(), false, false, Section::Replay, false, -1, false, 1521, 247, 0, 120);
-    g_world = true;
-    g_worldCam = 0;
-    g_cam3d[0] = 200.f, g_cam3d[1] = 24.f, g_cam3d[2] = 13.f;
-    renderScenario(e, p(L"29_click_camera_chip.png").c_str(), false, false, Section::Replay, false, -1, false, 1446, 247, 0, 150); // Chase -> POV
-    g_world = false;
-    g_press = false;
-    g_release = false;
-    g_replayViewer = false;
+    g_replayDetail = true;
+    renderScenario(e, p(L"13_replay_detail.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
+    renderScenario(e, p(L"14_replay_detail_light.png").c_str(), true, true, Section::Replay, false, -1, false, 1500, 900, 0, 120);
+    g_replayDetail = false;
+    // the controls card of a replay that is running in the real game (markers on the seek bar)
+    g_packet = 1;
+    renderScenario(e, p(L"22_replay_controls_playing.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
+    g_packet = 2;
+    renderScenario(e, p(L"23_replay_controls_fast_follow.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
+    renderScenario(e, p(L"24_replay_controls_light.png").c_str(), true, true, Section::Replay, false, -1, false, 1500, 900, 0, 120);
+    g_packet = 3;
+    renderScenario(e, p(L"25_replay_controls_loading.png").c_str(), false, false, Section::Replay, false, -1, false, 1500, 900, 0, 120);
+    g_packet = 0;
     g_search = L"c";
     renderScenario(e, p(L"15_search_focus.png").c_str(), false, false, Section::All, false, -1, false, 1500, 900, 0);
     g_search.clear();

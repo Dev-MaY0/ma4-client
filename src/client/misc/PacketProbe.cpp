@@ -4,7 +4,7 @@
 #include "mc/common/network/MinecraftPackets.h"
 #include "vhook/vtable_hook.h"
 #include "PacketReplay.h"
-#include "ReplayStore.h"
+#include "ReplayCodec.h"
 #include "client/Ma4.h"
 #include "mc/common/world/level/Level.h"
 #include "mc/common/world/actor/Actor.h"
@@ -146,7 +146,9 @@ namespace {
         case 0x2C:
             return 5; // Animate: action (varint), then the runtime id
         case 0x0C:
-            return 6; // AddPlayer: uuid (16), name (string), then the runtime id
+            return 6; // AddPlayer: uuid (16), name (string), then the runtime id (and the unique id further in)
+        case 0x11:
+            return 7; // TakeItemActor: the item's runtime id, then the collector's
         default:
             return 0;
         }
@@ -154,6 +156,12 @@ namespace {
 
     // Returns the packet with shifted entity ids (empty string = not applicable / parse error).
     std::string remapIds(int id, const uint8_t* d, size_t n) {
+        if (id == 0x3F) return rcodec::shiftPlayerList(d, n, kIdOffset); // PlayerList: the unique ids of the entries
+        if (id == 0x0C) {
+            // AddPlayer: runtime id and the unique id (li64 inside the packet) both move, so RemoveActor / PlayerList match
+            std::string full = rcodec::shiftAddPlayer(d, n, kIdOffset);
+            if (!full.empty()) return full;
+        }
         int layout = idLayout(id);
         if (!layout) return {};
         size_t p = 0;
@@ -193,6 +201,7 @@ namespace {
         case 2: putUid(ok); break;
         case 3: putUid(ok); if (ok) putRid(ok); break;
         case 4: putUid(ok); if (ok) putUid(ok); break;
+        case 7: putRid(ok); if (ok) putRid(ok); break;
         }
         if (!ok) return {};
         out.append(reinterpret_cast<const char*>(d) + p, n - p);
@@ -435,8 +444,8 @@ namespace {
         } else if (line.rfind("load", 0) == 0) {
             loadCapture();
         } else if (line.rfind("rec", 0) == 0) {
-            ReplayStore::get().toggleRecording();
-            Logger::Info("PROBE rec toggled, recording now: {}", ReplayStore::get().isRecording());
+            const bool now = PacketReplay::toggleRecording();
+            Logger::Info("PROBE rec toggled, recording now: {}", now);
         } else if (line.rfind("pkplay", 0) == 0) {
             std::string path = line.size() > 7 ? line.substr(7) : std::string();
             Logger::Info("PROBE pkplay: {}", PacketReplay::play(std::filesystem::path(path)));

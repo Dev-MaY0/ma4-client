@@ -8,7 +8,7 @@
 #include "client/event/events/RenderLayerEvent.h"
 #include "client/event/events/RenderOverlayEvent.h"
 #include "client/localization/LocalizeString.h"
-#include "client/misc/ReplayStore.h"
+#include "client/misc/PacketReplay.h"
 #include "client/screen/ScreenManager.h"
 #include "client/screen/ios/IosBridge.h"
 #include "client/screen/ios/IosCards.h"
@@ -153,7 +153,7 @@ void HomeReplayButton::onRenderOverlay(Event&) {
 
         ios::HomeButtonData d;
         d.label = LocalizeString::get("client.ui.clickGui.replay.name").value();
-        d.count = static_cast<int>(ReplayStore::get().list().size());
+        d.count = static_cast<int>(PacketReplay::list().size());
         d.anchor = anchor;
 
         ios::Rect r;

@@ -1,10 +1,12 @@
 #include "pch.h"
 #include "PacketReplay.h"
 #include "PacketProbe.h"
+#include "ReplayCodec.h"
 #include "client/Ma4.h"
 #include "client/misc/Notifications.h"
 #include "client/event/Eventing.h"
 #include "client/event/events/KeyUpdateEvent.h"
+#include "client/event/events/LeaveGameEvent.h"
 #include "util/logger.h"
 #include "util/Util.h"
 #include "mc/common/world/level/Level.h"
@@ -17,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <compressapi.h>
+#include <ctime>
 #include <deque>
 #include <fstream>
 #include <functional>
@@ -31,12 +34,29 @@
 
 namespace PacketReplay {
     namespace {
-        constexpr uint16_t kSelfPose = 0xF001; // pseudo packet: float x, y, z (feet), yaw, pitch, headYaw
-        constexpr uint32_t kMagic = 0x4B50344Du; // "M4PK"
-        constexpr uint32_t kVersion = 1;
+        using rcodec::rdVar;
+        using rcodec::unzz;
+        using rcodec::wrVar;
+        using rcodec::zz;
+
+        // Pseudo packets (never injected, they carry information about the recording):
+        constexpr uint16_t kSelfPose = 0xF001;     // float x, y, z (feet), yaw, pitch, headYaw, u32 pose mask
+        constexpr uint16_t kMarker = 0xF002;       // empty body, `t` is the marker time
+        constexpr uint16_t kSelfInfo = 0xF003;     // i64 unique id, u64 runtime id of the recorder (from StartGame)
+        constexpr uint16_t kStartGameRaw = 0xF010; // the recorded StartGame packet
+        constexpr uint16_t kItemRegRaw = 0xF011;   // the recorded ItemRegistry packet
+        constexpr uint32_t kMagic = 0x4B50344Du;   // "M4PK"
+        constexpr uint32_t kVersion = 2;           // 2: header has a marker count (44 bytes), pseudo packets above
+        constexpr size_t kHeaderV1 = 36;
+        constexpr size_t kHeaderV2 = 44;
+        constexpr size_t kSelfPoseBytes = 28;
         constexpr size_t kChunkMirrorCap = 160u * 1024u * 1024u;
         constexpr size_t kStreamCap = 600u * 1024u * 1024u;
         constexpr uint32_t kMaxPacket = 32u * 1024u * 1024u;
+        constexpr int64_t kIdOffset = 0x10000000; // same as PacketProbe: replayed entity ids are moved by this
+
+        // what the recorder's pose mask means
+        constexpr uint32_t kPoseSneak = 1, kPoseSprint = 2, kPoseUse = 4, kPoseGlide = 8, kPoseSwim = 16;
 
         struct Pkt {
             uint32_t t = 0; // ms
@@ -44,33 +64,13 @@ namespace PacketReplay {
             std::string b;
         };
 
-        // ------------------------------------------------------------------------------ varint helpers
-        bool rdVar(const uint8_t* d, size_t n, size_t& p, uint64_t& v) {
-            v = 0;
-            for (int s = 0; s < 70 && p < n; s += 7) {
-                uint8_t b = d[p++];
-                v |= static_cast<uint64_t>(b & 0x7F) << s;
-                if (!(b & 0x80)) return true;
-            }
-            return false;
-        }
-        void wrVar(std::string& out, uint64_t v) {
-            while (v >= 0x80) {
-                out.push_back(static_cast<char>((v & 0x7F) | 0x80));
-                v >>= 7;
-            }
-            out.push_back(static_cast<char>(v));
-        }
-        int64_t unzz(uint64_t v) { return static_cast<int64_t>(v >> 1) ^ -static_cast<int64_t>(v & 1); }
-        uint64_t zz(int64_t v) { return (static_cast<uint64_t>(v) << 1) ^ static_cast<uint64_t>(v >> 63); }
-
-        bool isChunkId(int id) { return id == 0x3A || id == 0xAE || id == 0x15 || id == 0x38 || id == 0x6E || id == 0xAB; }
+        bool isChunkId(int id) { return id == 0x3A || id == 0xAE || id == 0x15 || id == 0x38 || id == 0x6E || id == 0xAC; }
 
         bool isStreamId(int id) {
             switch (id) {
             case 0x0A: case 0x0C: case 0x0D: case 0x0E: case 0x0F: case 0x11: case 0x12: case 0x13: case 0x15:
             case 0x19: case 0x1B: case 0x1C: case 0x1F: case 0x20: case 0x27: case 0x28: case 0x29: case 0x2C:
-            case 0x38: case 0x3A: case 0x3F: case 0x6E: case 0x6F: case 0x76: case 0x7B: case 0xAB: case 0xAE:
+            case 0x38: case 0x3A: case 0x3F: case 0x6E: case 0x6F: case 0x76: case 0x7B: case 0xAC: case 0xAE:
                 return true;
             default:
                 return false;
@@ -107,19 +107,28 @@ namespace PacketReplay {
         struct Mirror {
             std::deque<Pkt> chunks;
             size_t chunkBytes = 0;
-            std::vector<Pkt> playerList;
-            size_t playerListBytes = 0;
+            std::vector<rcodec::PlayerRecord> players; // everybody who is in the player list, in join order
             std::string setTime;
+            std::string startGame;    // the StartGame of this connection (kept across dimension changes)
+            std::string itemRegistry; // the ItemRegistry of this connection
+            bool haveSelf = false;
+            int64_t selfUid = 0;
+            uint64_t selfRid = 0;
             std::map<int64_t, Ent> byUid;
             std::unordered_map<uint64_t, int64_t> ridToUid;
-            void clear() {
+            void clearWorld() {
                 chunks.clear();
                 chunkBytes = 0;
-                playerList.clear();
-                playerListBytes = 0;
+                players.clear();
                 setTime.clear();
                 byUid.clear();
                 ridToUid.clear();
+            }
+            void clearAll() {
+                clearWorld();
+                startGame.clear();
+                itemRegistry.clear();
+                haveSelf = false;
             }
         } g_mirror;
 
@@ -132,28 +141,42 @@ namespace PacketReplay {
             std::vector<Pkt> snapshot;
             std::vector<Pkt> stream;
             size_t bytes = 0;
+            uint32_t markers = 0;
         } g_rec;
 
-        std::atomic<bool> g_recording { false };
+        std::atomic<bool> g_recWanted { false }; // requested (instant feedback for the menu)
+        std::atomic<bool> g_playActive { false };
+        std::atomic<bool> g_saveError { false };
+        Config g_cfg;
 
         // ------------------------------------------------------------------------------ playback
         struct SelfPose {
             uint32_t t;
-            float x, y, z, yaw, pitch;
+            float x, y, z, yaw, pitch, headYaw;
+            uint32_t mask;
         };
 
         struct Loaded {
             std::vector<Pkt> pkts;
             std::vector<SelfPose> self;
+            std::vector<float> markers; // seconds
             uint32_t duration = 0;
             size_t snapCount = 0;
             std::wstring name;
+            // info from the recording
+            std::string startGame, itemRegistry;
+            bool hasSelfInfo = false;
+            int64_t selfUid = 0;
+            uint64_t selfRid = 0;
+            std::string avatarUuid; // the recorder's own player list record, when it has one
+            std::string avatarName;
         };
 
         struct Play {
             bool active = false;
             std::vector<Pkt> pkts;
             std::vector<SelfPose> self;
+            std::vector<float> markers;
             uint32_t duration = 0;
             size_t cursor = 0;
             double curT = 0;
@@ -161,7 +184,8 @@ namespace PacketReplay {
             float speed = 1.f;
             double seekTarget = -1;
             bool follow = false;
-            std::set<int64_t> live;
+            std::set<int64_t> live;           // unique ids of replayed entities (recorded ids)
+            std::set<std::string> livePlayers; // uuids in the replayed player list
             ULONGLONG last = 0;
             std::wstring name;
             size_t snapCount = 0;
@@ -171,9 +195,20 @@ namespace PacketReplay {
             // true once the world already holds the recorded chunks: re-injecting LevelChunk / SubChunk into chunks the
             // client already has leaves holes (verified in game), so a restart / back seek only re-adds the entities
             bool skipChunks = false;
+            // the recorder's own avatar
+            bool hasAvatar = false;
+            int64_t selfUid = 0;
+            uint64_t selfRid = 0;
+            std::string avatarUuid, avatarName;
+            bool avatarOn = false;
+            bool avatarTeleport = true;
+            bool avatarLogged = false; // the first steps of the avatar are logged once (a crash in there is hard to place)
+            int64_t avatarFlags = -1;
+            bool avatarInvisible = false;
         } g_play;
         bool g_chunksInjected = false; // reset by StartGame / ChangeDimension
         std::wstring g_chunksFor;      // the recording whose chunks the world holds
+        rcodec::Rewriter g_rewriter;   // server-only blocks / items -> vanilla stand-ins
 
         std::mutex g_loadMutex;
         std::shared_ptr<Loaded> g_loaded; // result of the worker thread
@@ -212,7 +247,8 @@ namespace PacketReplay {
         void putU32(std::string& s, uint32_t v) { s.append(reinterpret_cast<const char*>(&v), 4); }
         void putU64(std::string& s, uint64_t v) { s.append(reinterpret_cast<const char*>(&v), 8); }
 
-        bool writeFile(std::filesystem::path const& path, std::vector<Pkt> const& all, size_t snapCount, uint32_t duration) {
+        bool writeFile(std::filesystem::path const& path, std::vector<Pkt> const& all, size_t snapCount, uint32_t duration,
+                       uint32_t markers) {
             std::string raw;
             size_t total = 0;
             for (auto& p : all) total += p.b.size() + 10;
@@ -240,6 +276,8 @@ namespace PacketReplay {
                 putU32(head, duration);
                 putU64(head, raw.size());
                 putU64(head, comp.size());
+                putU32(head, markers);
+                putU32(head, 0);
                 f.write(head.data(), static_cast<std::streamsize>(head.size()));
                 f.write(comp.data(), static_cast<std::streamsize>(comp.size()));
                 if (!f) return false;
@@ -248,29 +286,47 @@ namespace PacketReplay {
             return !ec;
         }
 
-        std::shared_ptr<Loaded> readFile(std::filesystem::path const& path, size_t* snapCount) {
+        struct Header {
+            uint32_t ver = 0, snap = 0, count = 0, dur = 0, markers = 0;
+            uint64_t rawSize = 0, compSize = 0;
+            size_t size = kHeaderV1;
+        };
+
+        bool readHeader(std::ifstream& f, Header& h) {
+            char head[kHeaderV2] = {};
+            if (!f.read(head, kHeaderV1)) return false;
+            uint32_t magic;
+            memcpy(&magic, head, 4);
+            memcpy(&h.ver, head + 4, 4);
+            memcpy(&h.snap, head + 8, 4);
+            memcpy(&h.count, head + 12, 4);
+            memcpy(&h.dur, head + 16, 4);
+            memcpy(&h.rawSize, head + 20, 8);
+            memcpy(&h.compSize, head + 28, 8);
+            if (magic != kMagic || h.ver < 1 || h.ver > kVersion) return false;
+            h.size = kHeaderV1;
+            if (h.ver >= 2) {
+                if (!f.read(head + kHeaderV1, kHeaderV2 - kHeaderV1)) return false;
+                memcpy(&h.markers, head + 36, 4);
+                h.size = kHeaderV2;
+            }
+            return h.rawSize <= (2048ull << 20) && h.compSize <= (2048ull << 20);
+        }
+
+        std::shared_ptr<Loaded> readFile(std::filesystem::path const& path) {
             std::ifstream f(path, std::ios::binary);
             if (!f) return nullptr;
-            char head[36];
-            if (!f.read(head, sizeof(head))) return nullptr;
-            uint32_t magic, ver, snap, count, dur;
-            uint64_t rawSize, compSize;
-            memcpy(&magic, head, 4);
-            memcpy(&ver, head + 4, 4);
-            memcpy(&snap, head + 8, 4);
-            memcpy(&count, head + 12, 4);
-            memcpy(&dur, head + 16, 4);
-            memcpy(&rawSize, head + 20, 8);
-            memcpy(&compSize, head + 28, 8);
-            if (magic != kMagic || ver != kVersion || rawSize > (2048ull << 20) || compSize > (2048ull << 20)) return nullptr;
-            std::string comp(static_cast<size_t>(compSize), '\0');
-            if (!f.read(comp.data(), static_cast<std::streamsize>(compSize))) return nullptr;
+            Header h;
+            if (!readHeader(f, h)) return nullptr;
+            std::string comp(static_cast<size_t>(h.compSize), '\0');
+            if (!f.read(comp.data(), static_cast<std::streamsize>(h.compSize))) return nullptr;
             std::string raw;
-            if (!decompressBuf(comp.data(), comp.size(), static_cast<size_t>(rawSize), raw)) return nullptr;
+            if (!decompressBuf(comp.data(), comp.size(), static_cast<size_t>(h.rawSize), raw)) return nullptr;
             auto out = std::make_shared<Loaded>();
-            out->duration = dur;
-            out->pkts.reserve(count);
+            out->duration = h.dur;
+            out->pkts.reserve(h.count);
             size_t p = 0;
+            size_t index = 0, pseudoInSnapshot = 0;
             while (p + 10 <= raw.size()) {
                 Pkt pk;
                 uint32_t len;
@@ -279,29 +335,60 @@ namespace PacketReplay {
                 memcpy(&len, raw.data() + p + 6, 4);
                 p += 10;
                 if (len > kMaxPacket || p + len > raw.size()) break;
+                const bool inSnapshot = index++ < h.snap;
+                if (pk.id >= 0xF000) { // pseudo packet: information, never injected
+                    if (inSnapshot) ++pseudoInSnapshot;
+                    const char* b = raw.data() + p;
+                    if (pk.id == kSelfPose && len >= 20) {
+                        SelfPose sp {};
+                        sp.t = pk.t;
+                        memcpy(&sp.x, b, 20);
+                        sp.headYaw = len >= 24 ? *reinterpret_cast<const float*>(b + 20) : sp.yaw;
+                        sp.mask = len >= kSelfPoseBytes ? *reinterpret_cast<const uint32_t*>(b + 24) : 0;
+                        out->self.push_back(sp);
+                    } else if (pk.id == kMarker) {
+                        out->markers.push_back(static_cast<float>(pk.t) / 1000.f);
+                    } else if (pk.id == kSelfInfo && len >= 16) {
+                        memcpy(&out->selfUid, b, 8);
+                        memcpy(&out->selfRid, b + 8, 8);
+                        out->hasSelfInfo = true;
+                    } else if (pk.id == kStartGameRaw) {
+                        out->startGame.assign(b, len);
+                    } else if (pk.id == kItemRegRaw) {
+                        out->itemRegistry.assign(b, len);
+                    }
+                    p += len;
+                    continue;
+                }
                 pk.b.assign(raw.data() + p, len);
                 p += len;
-                if (pk.id == kSelfPose && pk.b.size() >= 20) {
-                    SelfPose sp {};
-                    sp.t = pk.t;
-                    memcpy(&sp.x, pk.b.data(), 20);
-                    out->self.push_back(sp);
-                    pk.b.clear();
-                    pk.b.shrink_to_fit();
-                    continue; // never injected
-                }
                 out->pkts.push_back(std::move(pk));
             }
             out->name = path.stem().wstring();
-            out->snapCount = std::min<size_t>(snap, out->pkts.size());
-            if (snapCount) *snapCount = out->snapCount;
+            out->snapCount = std::min<size_t>(h.snap >= pseudoInSnapshot ? h.snap - pseudoInSnapshot : 0, out->pkts.size());
+            // the recorder's own player list entry (skin, uuid) so its avatar can be shown
+            if (out->hasSelfInfo) {
+                for (auto const& pk : out->pkts) {
+                    if (pk.id != 0x3F) continue;
+                    std::vector<rcodec::PlayerRecord> recs;
+                    if (!rcodec::parsePlayerList(reinterpret_cast<const uint8_t*>(pk.b.data()), pk.b.size(), recs)) continue;
+                    for (auto const& r : recs) {
+                        if (r.add && r.uid == out->selfUid) {
+                            out->avatarUuid = r.uuid;
+                            out->avatarName = r.name;
+                        }
+                    }
+                    if (!out->avatarUuid.empty()) break;
+                }
+            }
             return out;
         }
 
         // ------------------------------------------------------------------------------ guarded game reads
         struct ActorPos {
             uint64_t rid;
-            float x, y, z;
+            float x, y, z; // the position as the game stores it (eye position for players)
+            bool player;
         };
 
         void collectActorsImpl(void* ctx) {
@@ -313,7 +400,7 @@ namespace PacketReplay {
                 auto* rid = actor->tryGetComponent<SDK::RuntimeIDComponent>();
                 if (!rid) continue;
                 auto p = actor->stateVector->pos;
-                out->push_back({ rid->runtimeID, p.x, p.y - (actor->isPlayer() ? 1.62f : 0.f), p.z });
+                out->push_back({ rid->runtimeID, p.x, p.y, p.z, actor->isPlayer() });
             }
         }
 
@@ -326,28 +413,70 @@ namespace PacketReplay {
             }
         }
 
-        bool readSelf(SelfPose& sp) {
+        struct SelfRead {
+            SelfPose sp {};
+            bool ok = false;
+        };
+
+        void readSelfImpl(void* ctx) {
+            auto* out = static_cast<SelfRead*>(ctx);
             auto* ci = SDK::ClientInstance::get();
             auto* plr = ci ? ci->getLocalPlayer() : nullptr;
-            if (!plr || !plr->stateVector) return false;
+            if (!plr || !plr->stateVector) return;
             auto p = plr->stateVector->pos;
-            sp.x = p.x;
-            sp.y = p.y - 1.62f;
-            sp.z = p.z;
-            sp.yaw = plr->actorRotation ? plr->actorRotation->rotation.y : 0.f;
-            sp.pitch = plr->actorRotation ? plr->actorRotation->rotation.x : 0.f;
+            out->sp.x = p.x;
+            out->sp.y = p.y - 1.62f;
+            out->sp.z = p.z;
+            out->sp.yaw = plr->actorRotation ? plr->actorRotation->rotation.y : 0.f;
+            out->sp.pitch = plr->actorRotation ? plr->actorRotation->rotation.x : 0.f;
+            out->sp.headYaw = out->sp.yaw;
+            // pose: Bedrock actor flags (1 sneaking, 3 sprinting, 4 using item, 32 gliding, 57 swimming); a wrong number in
+            // another game version only shows a wrong pose, it cannot fault (bitset lookup)
+            uint32_t mask = 0;
+            if (plr->getStatusFlag(1)) mask |= kPoseSneak;
+            if (plr->getStatusFlag(3)) mask |= kPoseSprint;
+            if (plr->getStatusFlag(4)) mask |= kPoseUse;
+            if (plr->getStatusFlag(32)) mask |= kPoseGlide;
+            if (plr->getStatusFlag(57)) mask |= kPoseSwim;
+            out->sp.mask = mask;
+            out->ok = true;
+        }
+
+        bool readSelf(SelfPose& sp) {
+            SelfRead r;
+            if (!runGuarded(&readSelfImpl, &r) || !r.ok) return false;
+            sp = r.sp;
             return true;
         }
 
+        bool localPlayerPresent() {
+            auto* ci = SDK::ClientInstance::get();
+            return ci && ci->getLocalPlayer();
+        }
+
         // ------------------------------------------------------------------------------ recorder logic
+        std::string playerListPacket(std::vector<rcodec::PlayerRecord> const& recs) {
+            return rcodec::buildPlayerList(recs);
+        }
+
         void buildSnapshot() {
             g_rec.snapshot.clear();
             g_rec.stream.clear();
             g_rec.bytes = 0;
+            g_rec.markers = 0;
             g_rec.snapshot.reserve(g_mirror.chunks.size() + 64);
+            // information first: where the player started, which numbers the server's items / blocks have
+            if (!g_mirror.startGame.empty()) g_rec.snapshot.push_back({ 0, kStartGameRaw, g_mirror.startGame });
+            if (!g_mirror.itemRegistry.empty()) g_rec.snapshot.push_back({ 0, kItemRegRaw, g_mirror.itemRegistry });
+            if (g_mirror.haveSelf) {
+                std::string b;
+                b.append(reinterpret_cast<const char*>(&g_mirror.selfUid), 8);
+                b.append(reinterpret_cast<const char*>(&g_mirror.selfRid), 8);
+                g_rec.snapshot.push_back({ 0, kSelfInfo, std::move(b) });
+            }
             if (!g_mirror.setTime.empty()) g_rec.snapshot.push_back({ 0, 0x0A, g_mirror.setTime });
             for (auto& p : g_mirror.chunks) g_rec.snapshot.push_back(p);
-            for (auto& p : g_mirror.playerList) g_rec.snapshot.push_back(p);
+            if (!g_mirror.players.empty()) g_rec.snapshot.push_back({ 0, 0x3F, playerListPacket(g_mirror.players) });
 
             std::vector<ActorPos> actors;
             runGuarded(&collectActorsImpl, &actors);
@@ -377,9 +506,61 @@ namespace PacketReplay {
             g_rec.stream.push_back(std::move(p));
         }
 
+        std::filesystem::path newRecordingPath() {
+            std::time_t now = std::time(nullptr);
+            std::tm tmv {};
+            localtime_s(&tmv, &now);
+            char name[96];
+            std::strftime(name, sizeof(name), "ma4-replay-%Y%m%d-%H%M%S.ma4pkt", &tmv);
+            return directory() / name;
+        }
+
+        std::atomic<bool> g_listDirty { true };
+
+        void finishRecording(bool save) {
+            g_rec.wantSnapshot = false;
+            g_recWanted = false;
+            if (!g_rec.on) return;
+            g_rec.on = false;
+            auto snapshot = std::make_shared<std::vector<Pkt>>(std::move(g_rec.snapshot));
+            auto stream = std::make_shared<std::vector<Pkt>>(std::move(g_rec.stream));
+            const uint32_t markers = g_rec.markers;
+            g_rec.snapshot.clear();
+            g_rec.stream.clear();
+            g_rec.bytes = 0;
+            g_rec.markers = 0;
+            if (!save) return;
+            const auto path = newRecordingPath();
+            if (stream->size() < 2) {
+                Logger::Info("PacketReplay: recording too short, not saved");
+                return;
+            }
+            Ma4::getNotifications().push(LocalizeString::get("client.ui.replay.saved").value());
+            std::thread([snapshot, stream, path, markers]() {
+                std::vector<Pkt> all;
+                all.reserve(snapshot->size() + stream->size());
+                const size_t snapCount = snapshot->size();
+                uint32_t dur = 0;
+                for (auto& p : *snapshot) all.push_back(std::move(p));
+                for (auto& p : *stream) {
+                    dur = std::max(dur, p.t);
+                    all.push_back(std::move(p));
+                }
+                bool ok = writeFile(path, all, snapCount, dur, markers);
+                if (!ok) g_saveError = true;
+                g_listDirty = true;
+                Logger::Info("PacketReplay: {} {} ({} packets)", ok ? "saved" : "FAILED to save", util::WStrToStr(path.wstring()),
+                             all.size());
+            }).detach();
+        }
+
         // ------------------------------------------------------------------------------ playback logic
-        void clearDropsAndLive() {
+        void clearDrops() {
             for (int id : { 0x3A, 0xAE, 0xA1 }) PacketProbe::setDrop(id, false);
+        }
+
+        void injectBytes(int id, std::string const& b) {
+            PacketProbe::injectRaw(id, reinterpret_cast<const uint8_t*>(b.data()), b.size());
         }
 
         void removeLive() {
@@ -387,26 +568,50 @@ namespace PacketReplay {
                 std::string raw;
                 wrVar(raw, 0x0E);
                 wrVar(raw, zz(uid));
-                PacketProbe::injectRaw(0x0E, reinterpret_cast<const uint8_t*>(raw.data()), raw.size());
+                injectBytes(0x0E, raw);
             }
             g_play.live.clear();
+            if (!g_play.livePlayers.empty()) {
+                std::vector<rcodec::PlayerRecord> recs;
+                for (auto const& uuid : g_play.livePlayers) recs.push_back(rcodec::makeRemoveRecord(uuid));
+                injectBytes(0x3F, rcodec::buildPlayerList(recs));
+                g_play.livePlayers.clear();
+            }
+            g_play.avatarOn = false;
+            g_play.avatarFlags = -1;
         }
 
         void injectOne(Pkt const& p) {
             const auto* d = reinterpret_cast<const uint8_t*>(p.b.data());
-            if (p.id == 0x0D || p.id == 0x0F || p.id == 0x0C) {
-                if (p.id != 0x0C) {
-                    int64_t uid;
-                    uint64_t rid;
-                    size_t off;
-                    if (parseAddUid(p.id, d, p.b.size(), uid, rid, off)) g_play.live.insert(uid);
-                }
+            size_t n = p.b.size();
+            // bookkeeping for the cleanup: which entities / players this replay has put into the world
+            if (p.id == 0x0D || p.id == 0x0F) {
+                int64_t uid;
+                uint64_t rid;
+                size_t off;
+                if (parseAddUid(p.id, d, n, uid, rid, off)) g_play.live.insert(uid);
+            } else if (p.id == 0x0C) {
+                rcodec::AddPlayerInfo a;
+                if (rcodec::parseAddPlayer(d, n, a)) g_play.live.insert(a.uid);
             } else if (p.id == 0x0E) {
                 size_t pos = 0;
                 uint64_t v;
-                if (rdVar(d, p.b.size(), pos, v) && rdVar(d, p.b.size(), pos, v)) g_play.live.erase(unzz(v));
+                if (rdVar(d, n, pos, v) && rdVar(d, n, pos, v)) g_play.live.erase(unzz(v));
+            } else if (p.id == 0x3F) {
+                std::vector<rcodec::PlayerRecord> recs;
+                if (rcodec::parsePlayerList(d, n, recs)) {
+                    for (auto const& r : recs) {
+                        if (r.add) g_play.livePlayers.insert(r.uuid);
+                        else g_play.livePlayers.erase(r.uuid);
+                    }
+                }
             }
-            if (PacketProbe::injectRaw(p.id, d, p.b.size())) ++g_play.injected;
+            std::string rewritten;
+            if (g_rewriter.rewrite(p.id, d, n, rewritten)) {
+                d = reinterpret_cast<const uint8_t*>(rewritten.data());
+                n = rewritten.size();
+            }
+            if (PacketProbe::injectRaw(p.id, d, n)) ++g_play.injected;
             else ++g_play.failed;
         }
 
@@ -418,11 +623,29 @@ namespace PacketReplay {
             g_play.active = true;
             g_play.pkts = std::move(ld->pkts);
             g_play.self = std::move(ld->self);
+            g_play.markers = std::move(ld->markers);
             g_play.duration = ld->duration;
             g_play.snapCount = ld->snapCount;
             g_play.name = ld->name;
             g_play.last = GetTickCount64();
             g_play.skipChunks = g_chunksInjected && g_chunksFor == g_play.name;
+            if (ld->hasSelfInfo && !ld->avatarUuid.empty() && !g_play.self.empty()) {
+                g_play.hasAvatar = true;
+                g_play.selfUid = ld->selfUid;
+                g_play.selfRid = ld->selfRid;
+                g_play.avatarUuid = ld->avatarUuid;
+                g_play.avatarName = ld->avatarName;
+            }
+            // server-only blocks and items -> vanilla stand-ins; the numbers of the recorded server's items are translated
+            // into this game's item registry (the local session's registry is the one the mirror holds)
+            g_rewriter.clear();
+            g_rewriter.setItems(ld->itemRegistry, g_mirror.itemRegistry);
+            bool hashed = true;
+            if (!ld->startGame.empty() && !rcodec::parseStartGameHashes(reinterpret_cast<const uint8_t*>(ld->startGame.data()),
+                                                                        ld->startGame.size(), hashed)) {
+                hashed = true;
+            }
+            g_rewriter.setBlocks(hashed);
             // Level chunks first, their sub chunks a few ticks later: the client needs time between the two (a burst of
             // both in one go leaves the sub chunks without a chunk to land in).
             std::stable_partition(g_play.pkts.begin(), g_play.pkts.begin() + static_cast<std::ptrdiff_t>(g_play.snapCount),
@@ -433,16 +656,19 @@ namespace PacketReplay {
                 auto& s = g_play.self.front();
                 PacketProbe::teleport(s.x, s.y, s.z, s.yaw, s.pitch, false);
             }
+            g_playActive = true;
             Ma4::getNotifications().push(std::wstring(L"\u30EA\u30D7\u30EC\u30A4\u518D\u751F\u4E2D  P:\u4E00\u6642\u505C\u6B62  \u2190\u2192:\u00B110\u79D2  \u2191\u2193:\u901F\u5EA6  F:\u8FFD\u5F93"));
-            Logger::Info("PacketReplay: playing '{}' ({} packets, {} s)", util::WStrToStr(g_play.name), g_play.pkts.size(),
-                         g_play.duration / 1000);
+            Logger::Info("PacketReplay: playing '{}' ({} packets, {} s, items {}, avatar {})", util::WStrToStr(g_play.name),
+                         g_play.pkts.size(), g_play.duration / 1000, g_rewriter.itemsActive() ? "translated" : "as recorded",
+                         g_play.hasAvatar ? "yes" : "no");
         }
 
         void endPlayback() {
             if (!g_play.active) return;
             removeLive();
-            clearDropsAndLive();
+            clearDrops();
             g_play = Play {};
+            g_playActive = false;
             Logger::Info("PacketReplay: stopped");
         }
 
@@ -454,6 +680,53 @@ namespace PacketReplay {
             return &*(it - 1);
         }
 
+        uint64_t avatarFlagBits(uint32_t mask, bool invisible) {
+            uint64_t f = (1ull << 19) | (1ull << 35) | (1ull << 48) | (1ull << 49); // can climb, breathing, collision, gravity
+            if (mask & kPoseSneak) f |= 1ull << 1;
+            if (mask & kPoseSprint) f |= 1ull << 3;
+            if (mask & kPoseUse) f |= 1ull << 4;
+            if (mask & kPoseGlide) f |= 1ull << 32;
+            if (mask & kPoseSwim) f |= 1ull << 57;
+            if (invisible) f |= 1ull << 5;
+            return f;
+        }
+
+        // The recorder's own avatar: the server never sends the recording player to himself, so it is made up from his
+        // player list entry (skin) and the per tick pose the recorder stored.
+        void tickAvatar(bool seeking) {
+            if (!g_play.hasAvatar || g_play.cursor < g_play.snapCount) return;
+            const SelfPose* s = poseAt(g_play.curT);
+            if (!s) return;
+            const float eye = s->y + 1.62f;
+            if (!g_play.avatarOn) {
+                Logger::Info("PacketReplay: avatar AddPlayer (rid {}, uid {})", g_play.selfRid, g_play.selfUid);
+                injectBytes(0x0C, rcodec::buildAddPlayer(g_play.avatarUuid, g_play.avatarName, g_play.selfRid, g_play.selfUid, s->x, eye,
+                                                         s->z, s->pitch, s->yaw, s->headYaw));
+                g_play.live.insert(g_play.selfUid);
+                g_play.avatarOn = true;
+                g_play.avatarTeleport = true;
+                g_play.avatarFlags = -1;
+            }
+            // while the camera follows the recorder it sits inside the avatar: make it invisible then
+            const bool invisible = g_play.follow;
+            const int64_t flags = static_cast<int64_t>(avatarFlagBits(s->mask, invisible));
+            if (flags != g_play.avatarFlags || invisible != g_play.avatarInvisible) {
+                g_play.avatarFlags = flags;
+                g_play.avatarInvisible = invisible;
+                if (!g_play.avatarLogged) Logger::Info("PacketReplay: avatar flags {:#x}", flags);
+                injectBytes(0x27, rcodec::buildSetFlags(g_play.selfRid, static_cast<uint64_t>(flags)));
+            }
+            if (g_play.playing || seeking || g_play.avatarTeleport) {
+                if (!g_play.avatarLogged) {
+                    g_play.avatarLogged = true;
+                    Logger::Info("PacketReplay: avatar move ({:.1f} {:.1f} {:.1f})", s->x, eye, s->z);
+                }
+                injectBytes(0x12, rcodec::buildMoveActorAbsolute(g_play.selfRid, s->x, eye, s->z, s->pitch, s->yaw, s->headYaw, true,
+                                                                 seeking || g_play.avatarTeleport));
+                g_play.avatarTeleport = false;
+            }
+        }
+
         void tickPlayback() {
             ULONGLONG now = GetTickCount64();
             double dt = static_cast<double>(std::min<ULONGLONG>(now - g_play.last, 250));
@@ -463,7 +736,7 @@ namespace PacketReplay {
             double desired = g_play.curT;
             if (seeking) {
                 if (g_play.seekTarget < g_play.curT) {
-                    // back in time: take the replayed entities away and start from the snapshot again
+                    // back in time: take the replayed entities / players away and start from the snapshot again
                     removeLive();
                     g_play.cursor = 0;
                     g_play.curT = 0;
@@ -499,7 +772,9 @@ namespace PacketReplay {
                 g_play.snapLogged = true;
                 g_chunksInjected = true;
                 g_chunksFor = g_play.name;
-                Logger::Info("PacketReplay: snapshot injected ({} ok, {} failed so far)", g_play.injected, g_play.failed);
+                Logger::Info("PacketReplay: snapshot injected ({} ok, {} failed so far; rewritten: {} blocks, {} items, {} stand-in items)",
+                             g_play.injected, g_play.failed, g_rewriter.stats().blocks, g_rewriter.stats().items,
+                             g_rewriter.stats().itemsStandIn);
             }
             if (budgetHit && g_play.cursor < g_play.pkts.size()) {
                 // injected up to the last packet we got to; the rest follows next tick
@@ -513,6 +788,7 @@ namespace PacketReplay {
             if (g_play.follow) {
                 if (auto* s = poseAt(g_play.curT)) PacketProbe::teleport(s->x, s->y, s->z, s->yaw, s->pitch, true);
             }
+            tickAvatar(seeking);
         }
 
         void refreshStatus() {
@@ -529,16 +805,26 @@ namespace PacketReplay {
                 s.speed = g_play.speed;
                 s.name = g_play.name;
                 s.progress = g_play.seekTarget >= 0 ? 0.f : 1.f;
+                s.markers = g_play.markers;
+            }
+            s.recording = g_recWanted.load();
+            if (g_rec.on) {
+                s.recordSeconds = static_cast<float>(GetTickCount64() - g_rec.t0) / 1000.f;
+                s.recordMarkers = static_cast<int>(g_rec.markers);
             }
             g_status = std::move(s);
         }
 
-        class KeyListener : public Listener {
+        class Listeners : public Listener {
         public:
             void onKey(Event& evG) {
                 auto& ev = reinterpret_cast<KeyUpdateEvent&>(evG);
                 if (!ev.isDown() || ev.inUI()) return;
                 PacketReplay::onKey(ev.getKey(), true);
+            }
+            void onLeave(Event&) {
+                // leaving the world ends a recording (and saves it); the playback is torn down by the next StartGame
+                stopRecording(true);
             }
             bool shouldListen() override { return !Ma4::get().isEjectQueued(); }
         };
@@ -546,8 +832,9 @@ namespace PacketReplay {
         void init() {
             if (g_inited) return;
             g_inited = true;
-            static KeyListener* kl = new KeyListener();
-            Eventing::get().listen<KeyUpdateEvent>(kl, (EventListenerFunc)&KeyListener::onKey, 0, true);
+            static Listeners* kl = new Listeners();
+            Eventing::get().listen<KeyUpdateEvent>(kl, (EventListenerFunc)&Listeners::onKey, 0, true);
+            Eventing::get().listen<LeaveGameEvent>(kl, (EventListenerFunc)&Listeners::onLeave, 0, true);
         }
 
         std::filesystem::path pendingPath() { return util::GetMa4Path() / "pending-replay.txt"; }
@@ -587,16 +874,62 @@ namespace PacketReplay {
         void setFollowImpl(bool follow) {
             if (g_play.active) g_play.follow = follow && !g_play.self.empty();
         }
+
+        // ------------------------------------------------------------------------------ the list
+        std::mutex g_listMutex;
+        std::vector<Entry> g_list;
+
+        std::wstring niceTitle(std::filesystem::path const& p) {
+            // ma4-replay-YYYYMMDD-HHMMSS (wstring on purpose: path::string() throws for names that are not representable in
+            // the ANSI code page, e.g. a recording somebody copied into the folder)
+            const std::wstring stem = p.stem().wstring();
+            const auto pos = stem.rfind(L"replay-");
+            if (pos != std::wstring::npos && stem.size() >= pos + 7 + 15) {
+                const std::wstring d = stem.substr(pos + 7, 8);
+                const std::wstring t = stem.substr(pos + 7 + 9, 6);
+                return d.substr(0, 4) + L"-" + d.substr(4, 2) + L"-" + d.substr(6, 2) + L"  " + t.substr(0, 2) + L":" +
+                       t.substr(2, 2) + L":" + t.substr(4, 2);
+            }
+            return stem;
+        }
+
+        uint64_t hashName(std::wstring const& s) {
+            uint64_t h = 1469598103934665603ull;
+            for (wchar_t c : s) {
+                h ^= static_cast<uint64_t>(c);
+                h *= 1099511628211ull;
+            }
+            return h ? h : 1;
+        }
     } // namespace
 
     // ====================================================================================== public API
 
+    Config& config() { return g_cfg; }
+
     void onPacket(int id, const uint8_t* d, size_t n) {
         if (!d || n == 0 || id <= 0) return;
         if (id == 0x0B || id == 0x3D) { // StartGame / ChangeDimension: a different world, the mirror is stale
-            g_mirror.clear();
+            if (id == 0x0B) {
+                if (g_rec.on || g_rec.wantSnapshot) finishRecording(true); // the recording belongs to the world we just left
+                g_mirror.clearAll();
+                g_mirror.startGame.assign(reinterpret_cast<const char*>(d), n);
+                int64_t uid = 0;
+                uint64_t rid = 0;
+                if (rcodec::parseStartGameIds(d, n, uid, rid)) {
+                    g_mirror.haveSelf = true;
+                    g_mirror.selfUid = uid;
+                    g_mirror.selfRid = rid;
+                }
+            } else {
+                g_mirror.clearWorld();
+            }
             g_chunksInjected = false;
             if (id == 0x0B && g_play.active) endPlayback();
+            return;
+        }
+        if (id == 0xA2 && !g_play.active) {
+            g_mirror.itemRegistry.assign(reinterpret_cast<const char*>(d), n);
             return;
         }
         if (g_play.active) return; // never record while replaying
@@ -611,9 +944,18 @@ namespace PacketReplay {
                 g_mirror.chunks.pop_front();
             }
         } else if (id == 0x3F) {
-            if (g_mirror.playerListBytes + n < 8u * 1024u * 1024u) {
-                g_mirror.playerList.push_back({ 0, 0x3F, std::string(reinterpret_cast<const char*>(d), n) });
-                g_mirror.playerListBytes += n;
+            std::vector<rcodec::PlayerRecord> recs;
+            if (rcodec::parsePlayerList(d, n, recs)) {
+                for (auto& r : recs) {
+                    auto it = std::find_if(g_mirror.players.begin(), g_mirror.players.end(),
+                                           [&](rcodec::PlayerRecord const& x) { return x.uuid == r.uuid; });
+                    if (r.add) {
+                        if (it != g_mirror.players.end()) *it = std::move(r);
+                        else if (g_mirror.players.size() < 4096) g_mirror.players.push_back(std::move(r));
+                    } else if (it != g_mirror.players.end()) {
+                        g_mirror.players.erase(it);
+                    }
+                }
             }
         } else if (id == 0x0D || id == 0x0C || id == 0x0F) {
             int64_t uid = 0;
@@ -621,19 +963,12 @@ namespace PacketReplay {
             size_t posOff = 0;
             bool ok = false;
             if (id == 0x0C) {
-                // AddPlayer: uuid(16) + name, then the runtime id; tracked by runtime id only (unique id unknown here)
-                size_t p = 0;
-                uint64_t v;
-                if (rdVar(d, n, p, v) && p + 16 <= n) {
-                    p += 16;
-                    uint64_t len;
-                    if (rdVar(d, n, p, len) && p + len < n) {
-                        p += static_cast<size_t>(len);
-                        if (rdVar(d, n, p, rid)) {
-                            uid = static_cast<int64_t>(rid) | (1ll << 62); // synthetic key, never injected as a uid
-                            ok = true;
-                        }
-                    }
+                rcodec::AddPlayerInfo a;
+                if (rcodec::parseAddPlayer(d, n, a)) {
+                    uid = a.uid;
+                    rid = a.rid;
+                    posOff = a.posOff;
+                    ok = true;
                 }
             } else {
                 ok = parseAddUid(id, d, n, uid, rid, posOff);
@@ -687,7 +1022,10 @@ namespace PacketReplay {
                 std::lock_guard lk(g_loadMutex);
                 ld = std::move(g_loaded);
             }
-            if (ld) startPlayback(ld);
+            if (ld) {
+                if (g_rec.on || g_rec.wantSnapshot) finishRecording(true);
+                startPlayback(ld);
+            }
         }
 
         if (g_rec.wantSnapshot && !g_play.active) {
@@ -696,20 +1034,23 @@ namespace PacketReplay {
             g_rec.t0 = GetTickCount64();
             g_rec.lastSelf = 0;
             g_rec.on = true;
-            g_recording = true;
         }
         if (g_rec.on) {
             ULONGLONG el = GetTickCount64() - g_rec.t0;
-            if (el - g_rec.lastSelf >= 50) {
+            if (el > static_cast<ULONGLONG>(g_cfg.maxMinutes * 60.f * 1000.f)) {
+                Logger::Info("PacketReplay: maximum length reached, saving");
+                finishRecording(true);
+            } else if (el - g_rec.lastSelf >= 50) {
                 g_rec.lastSelf = el;
                 SelfPose sp {};
                 if (readSelf(sp) && g_rec.bytes + 64 < kStreamCap) {
                     Pkt p;
                     p.t = static_cast<uint32_t>(el);
                     p.id = kSelfPose;
-                    float v[6] = { sp.x, sp.y, sp.z, sp.yaw, sp.pitch, sp.yaw };
+                    float v[7] = { sp.x, sp.y, sp.z, sp.yaw, sp.pitch, sp.headYaw, 0.f };
+                    memcpy(&v[6], &sp.mask, 4);
                     p.b.assign(reinterpret_cast<const char*>(v), sizeof(v));
-                    g_rec.bytes += 34;
+                    g_rec.bytes += kSelfPoseBytes + 10;
                     g_rec.stream.push_back(std::move(p));
                 }
             }
@@ -719,55 +1060,126 @@ namespace PacketReplay {
         refreshStatus();
     }
 
-    void beginRecording() {
-        if (g_rec.on || g_rec.wantSnapshot) return;
-        g_rec.wantSnapshot = true; // built on the next level tick (the mirror belongs to the client thread)
-    }
+    // ---- recording
 
-    void endRecording(std::filesystem::path const& path, bool save) {
-        g_rec.wantSnapshot = false;
-        if (!g_rec.on) return;
-        g_rec.on = false;
-        g_recording = false;
-        auto snapshot = std::make_shared<std::vector<Pkt>>(std::move(g_rec.snapshot));
-        auto stream = std::make_shared<std::vector<Pkt>>(std::move(g_rec.stream));
-        g_rec.snapshot.clear();
-        g_rec.stream.clear();
-        g_rec.bytes = 0;
-        if (!save) return;
-        std::thread([snapshot, stream, path]() {
-            std::vector<Pkt> all;
-            all.reserve(snapshot->size() + stream->size());
-            const size_t snapCount = snapshot->size();
-            uint32_t dur = 0;
-            for (auto& p : *snapshot) all.push_back(std::move(p));
-            for (auto& p : *stream) {
-                dur = std::max(dur, p.t);
-                all.push_back(std::move(p));
+    bool startRecording() {
+        if (g_recWanted.load()) return true;
+        if (g_playActive.load() || g_loading.load() || !localPlayerPresent()) return false;
+        g_recWanted = true;
+        post([] {
+            if (g_rec.on || g_rec.wantSnapshot) return;
+            if (!g_recWanted.load() || g_play.active) {
+                g_recWanted = false;
+                return;
             }
-            bool ok = writeFile(path, all, snapCount, dur);
-            Logger::Info("PacketReplay: {} {} ({} packets)", ok ? "saved" : "FAILED to save", util::WStrToStr(path.wstring()),
-                         all.size());
-        }).detach();
+            g_rec.wantSnapshot = true; // built on this tick (the mirror belongs to the client thread)
+        });
+        return true;
     }
 
-    bool isRecording() { return g_recording.load(); }
-
-    std::filesystem::path packetFileFor(std::filesystem::path const& replayFile) {
-        auto p = replayFile;
-        p.replace_extension(L".ma4pkt");
-        return p;
+    void stopRecording(bool save) {
+        if (!g_recWanted.load() && !g_rec.on && !g_rec.wantSnapshot) return;
+        g_recWanted = false;
+        post([save] {
+            if (g_rec.on) finishRecording(save);
+            else g_rec.wantSnapshot = false;
+        });
     }
+
+    bool toggleRecording() {
+        if (g_recWanted.load()) {
+            stopRecording(true);
+            return false;
+        }
+        if (startRecording()) {
+            Ma4::getNotifications().push(LocalizeString::get("client.ui.replay.started").value());
+            return true;
+        }
+        Ma4::getNotifications().push(LocalizeString::get("client.ui.replay.notInWorld").value());
+        return false;
+    }
+
+    void addMarker() {
+        if (!g_recWanted.load()) return;
+        post([] {
+            if (!g_rec.on) return;
+            Pkt p;
+            p.t = static_cast<uint32_t>(GetTickCount64() - g_rec.t0);
+            p.id = kMarker;
+            g_rec.stream.push_back(std::move(p));
+            ++g_rec.markers;
+            Ma4::getNotifications().push(LocalizeString::get("client.ui.replay.markerAdded").value());
+        });
+    }
+
+    bool isRecording() { return g_recWanted.load(); }
+
+    bool consumeError() { return g_saveError.exchange(false); }
+
+    std::filesystem::path directory() { return util::GetMa4Path() / "Replays"; }
+
+    // ---- the list
+
+    std::vector<Entry> const& list() {
+        std::lock_guard lk(g_listMutex);
+        if (!g_listDirty.exchange(false)) return g_list;
+        g_list.clear();
+        // Nothing in here may throw: it runs on the render thread every time the menu shows the list. The non-throwing
+        // overloads are used throughout (a OneDrive placeholder or a file in use makes the throwing ones raise).
+        std::error_code ec;
+        std::vector<std::filesystem::path> paths;
+        std::filesystem::directory_iterator it(directory(), ec), end;
+        for (; !ec && it != end; it.increment(ec)) {
+            std::error_code e2;
+            if (it->is_regular_file(e2) && it->path().extension() == L".ma4pkt") paths.push_back(it->path());
+        }
+        std::sort(paths.begin(), paths.end(), std::greater<>());
+        for (auto const& p : paths) {
+            std::ifstream f(p, std::ios::binary);
+            Header h;
+            if (!f || !readHeader(f, h)) continue;
+            Entry e;
+            e.path = p;
+            e.id = hashName(p.filename().wstring());
+            e.title = niceTitle(p);
+            e.duration = static_cast<float>(h.dur) / 1000.f;
+            e.markers = static_cast<int>(h.markers);
+            std::error_code se;
+            e.bytes = std::filesystem::file_size(p, se);
+            g_list.push_back(std::move(e));
+        }
+        return g_list;
+    }
+
+    void markListDirty() { g_listDirty = true; }
+
+    std::filesystem::path pathFor(uint64_t id) {
+        for (auto const& e : list()) {
+            if (e.id == id) return e.path;
+        }
+        return {};
+    }
+
+    void remove(uint64_t id) {
+        auto path = pathFor(id);
+        if (path.empty()) return;
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        auto legacy = path;
+        legacy.replace_extension(L".ma4replay"); // recordings of the old viewer
+        std::filesystem::remove(legacy, ec);
+        g_listDirty = true;
+    }
+
+    // ---- playback
 
     bool play(std::filesystem::path const& file) {
         std::error_code ec;
         if (!std::filesystem::exists(file, ec)) return false;
         if (g_loading.exchange(true)) return false;
         std::thread([file]() {
-            size_t snap = 0;
-            auto ld = readFile(file, &snap);
+            auto ld = readFile(file);
             if (ld) {
-                // the snapshot packets are the ones before the first stream packet that has t > 0; the engine only needs the count
                 std::lock_guard lk(g_loadMutex);
                 g_loaded = ld;
             } else {

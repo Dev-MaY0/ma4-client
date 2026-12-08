@@ -3,6 +3,46 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.11.0] - 2026-12-08
+
+The packet replay is now the only replay, and everything that was missing from it is in.
+
+### Removed
+- The old replay: the 2D map viewer, the 3D viewer, the World viewer, the `.ma4replay` recorder and the "Open in
+  Minecraft" world export are gone (code, pages, texts and harness scenes). Old `.ma4replay` files are left alone on disk
+  but are no longer listed. The Replay page, the home-screen Replay button and the Replay Recorder module now only deal
+  with packet recordings (`.ma4pkt`).
+
+### Added
+- **Other players.** Players that were in the world are replayed with their skin, name tag, held item and armor (PlayerList,
+  AddPlayer, MobEquipment, MobArmorEquipment, Animate and the entity flags), and they are taken away again when you seek
+  back or stop. A recording of the Hive hub with ~30 players plays back with all of them.
+- **The recorder's own avatar.** The server never shows you to yourself, so the recording now stores your pose every
+  50 ms (position, look direction, sneak / sprint / use item / glide / swim) together with the StartGame / ItemRegistry
+  packets, and the replay spawns you as a player that walks, sneaks and sprints. It is invisible while the camera
+  follows the recorder.
+- **Server-only blocks and items.** Blocks the vanilla game does not know (custom Hive blocks) become a vanilla look-alike
+  instead of the "unknown block"; items are translated by name into the local item registry and items the local game does
+  not have become a vanilla stand-in (paper by default, armor without a match disappears).
+- **Markers.** A marker key / button while recording; the markers show as flags on the seek bar of the controls card and a
+  click jumps to them.
+- `.ma4pkt` format v2 (44-byte header with marker count, StartGame and ItemRegistry pseudo packets); v1 files still play.
+- `tools/replay-codec-test`: runs the packet codec over every recording (parse to the last byte, round trips, idempotent
+  rewriter) and `gen/gentable.py` regenerates the vanilla block table.
+- UI harness scenes for the replay detail page and for the controls card (playing, fast + follow, loading, light).
+
+### Fixed
+- The game crashed as soon as a recording was played by the account that made it (two players with the same UUID): the
+  UUIDs of replayed players are now salted.
+- "Play now" pressed inside the replay world itself brought old replayed chunks back (the game's save on exit overwrote the
+  freshly written world): the launcher now writes the empty world again once the game is closed.
+
+### Known limits
+- Resource-pack models / textures of a server are not reproduced: custom blocks and items are vanilla look-alikes.
+- Verified in a singleplayer world only: a recording made on a live server with this version (the Hive hub recording used
+  for the test was made by 1.10), the swim / glide poses and item translation of server-only items in the game itself
+  (the codec test covers them on real packets).
+
 ## [1.10.0] - 2026-12-08
 
 ### Added

@@ -49,19 +49,19 @@ namespace openworld {
         if (out) out << ma4req::utf8(full) << "\n";
     }
 
-    void ensureReplayPlaceholder() {
+    // `force`: write it even when the folder exists. "Play now" pressed inside the replay world itself writes the empty world
+    // while the game still has it open, and the game's save on exit then brings the old replayed chunks back: the launcher
+    // writes it again once the game is closed.
+    void ensureReplayPlaceholder(bool force) {
         try {
             namespace fs = std::filesystem;
             const fs::path worlds = replayexport::activeWorldsDir();
             if (worlds.empty()) return;
             std::error_code ec;
-            if (fs::exists(worlds / L"Ma4Replay", ec)) return;
-            ios::ReplayClip nothing; // no frames, no blocks, no entities: an empty world that the viewer refills later
-            replayexport::Options opt;
-            opt.folderName = L"Ma4Replay";
-            opt.levelName = L"Ma4 Replay";
-            auto res = replayexport::writeWorld(nothing, worlds, opt);
-            log(res.ok ? L"created the empty Ma4Replay world (so a replay can be written into it while the game runs)"
+            if (!force && fs::exists(worlds / L"Ma4Replay", ec)) return;
+            auto res = replayexport::writeEmptyWorld(worlds, L"Ma4Replay", L"Ma4 Replay");
+            log(res.ok ? (force ? L"reset the Ma4Replay world (the game is closed)"
+                                : L"created the empty Ma4Replay world (so a replay can be written into it while the game runs)")
                        : L"could not create the Ma4Replay placeholder world: " + std::wstring(res.error.begin(), res.error.end()));
         } catch (...) {
             log(L"could not create the Ma4Replay placeholder world (exception)");
@@ -98,6 +98,7 @@ namespace openworld {
             }
             log(L"Minecraft closed");
             if (!nap(2500, cancel)) return fail(L"cancelled"); // let the process and its save files settle
+            if (req.folder == L"Ma4Replay") ensureReplayPlaceholder(true);
         }
 
         // 2. cold start straight into the world

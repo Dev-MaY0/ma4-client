@@ -321,8 +321,6 @@ namespace ios {
 
     void Shell::pushReplay(uint64_t id) {
         detailKind_ = DetailKind::Replay;
-        viewer_ = Viewer {};
-        viewer_.id = id;
         detailId_ = id;
         detailOpen_ = true;
         detailScroll_ = Scroll {};
@@ -623,7 +621,6 @@ namespace ios {
         float pushT = ui.anim(kIdPush, detailOpen_ ? 1.f : 0.f, 0.11f);
         if (!detailOpen_ && pushT < 0.002f) {
             detailId_ = 0;
-            if (viewer_.clip) viewer_ = Viewer {};
         }
         const bool rootInteractive = !detailOpen_ && pushT < 0.002f;
         const bool detailInteractive = detailOpen_ && pushT > 0.998f;
@@ -915,7 +912,7 @@ namespace ios {
         const Palette& pal = ui.pal;
 
         if (detailKind_ == DetailKind::Replay) {
-            drawReplayViewer(ui, f, content, offX, interactive);
+            drawReplayDetail(ui, f, content, offX, interactive);
             return;
         }
 

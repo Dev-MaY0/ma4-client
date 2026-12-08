@@ -27,8 +27,8 @@ namespace openworld {
     /// Makes sure the world folder `Ma4Replay` exists before the game is started. Minecraft lists only the world folders it saw
     /// when it started, so with this empty placeholder in place the replay viewer can later write a replay into the very same
     /// folder while the game runs and the world is simply opened from the world list - no restart. Does nothing when the folder
-    /// is already there (its content is never touched); failures are only logged.
-    void ensureReplayPlaceholder();
+    /// is already there (its content is never touched) unless `force`; failures are only logged.
+    void ensureReplayPlaceholder(bool force = false);
 
     /// Registers `ma4launcher:` for the current user (HKCU) so the DLL can wake a closed launcher up: the game may not start
     /// processes itself, but it can open a link.
