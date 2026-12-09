@@ -10,11 +10,12 @@ def load(path):
     b=open(path,'rb').read()
     magic,ver,snap,count,dur,raw,comp=struct.unpack('<IIIIIQQ',b[:36])
     assert magic==0x4B50344D
+    hdr=36 if ver<2 else 44  # v2 adds the marker count + a reserved word
     h=ctypes.c_void_p()
     assert CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF,None,ctypes.byref(h))
     out=ctypes.create_string_buffer(raw)
     used=ctypes.c_size_t()
-    src=b[36:36+comp]
+    src=b[hdr:hdr+comp]
     ok=Decompress(h,src,len(src),out,raw,ctypes.byref(used))
     assert ok and used.value==raw
     data=out.raw

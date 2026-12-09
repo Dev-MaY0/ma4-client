@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <system_error>
 #include <vector>
 
@@ -350,7 +351,173 @@ namespace replayexport {
             std::free(raw);
             return out;
         }
+
+        // ------------------------------------------------------------------ pack sets
+        std::string readText(fs::path const& p) {
+            std::ifstream f(p, std::ios::binary);
+            if (!f) return {};
+            return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
+
+        /// A set name is a folder name of the library: letters, digits, '_' and '-' only (it comes from a file).
+        bool validSetName(std::string const& n) {
+            if (n.empty() || n.size() > 64) return false;
+            for (char c : n) {
+                const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        struct PackSetInfo {
+            bool ok = false;
+            std::string name;
+            std::string stamp;
+            std::vector<std::string> experiments;
+            fs::path dir;
+        };
+
+        PackSetInfo readPackSet(std::string const& name) {
+            PackSetInfo s;
+            if (!validSetName(name)) return s;
+            s.dir = packLibraryDir() / fs::path(name);
+            const std::string text = readText(s.dir / "set.txt");
+            if (text.empty()) return s;
+            size_t pos = 0;
+            while (pos < text.size()) {
+                size_t eol = text.find('\n', pos);
+                if (eol == std::string::npos) eol = text.size();
+                std::string line = text.substr(pos, eol - pos);
+                pos = eol + 1;
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                const size_t eq = line.find('=');
+                if (eq == std::string::npos) continue;
+                const std::string key = line.substr(0, eq), val = line.substr(eq + 1);
+                if (key == "stamp") s.stamp = val;
+                else if (key == "experiment" && validSetName(val)) s.experiments.push_back(val);
+            }
+            s.name = name;
+            s.ok = true;
+            return s;
+        }
+
+        /// \\?\ form of an absolute path: the packs of a server nest deep and the world folder is already long.
+        fs::path longPath(fs::path const& p) {
+            std::wstring w = p.wstring();
+            if (w.size() < 2 || w.rfind(L"\\\\?\\", 0) == 0 || w[1] != L':') return p;
+            for (auto& c : w) {
+                if (c == L'/') c = L'\\';
+            }
+            return fs::path(L"\\\\?\\" + w);
+        }
+
+        /// Copies a folder tree (pre order: a directory is created before its files). False when anything failed. With
+        /// `link` a file becomes an NTFS hard link when both folders are on the same drive (instant, no disk use; writing
+        /// a few thousand small files is what takes half a minute with a virus scanner watching) and is copied otherwise.
+        bool copyTree(fs::path const& from, fs::path const& to, bool link) {
+            std::error_code ec;
+            const fs::path src = longPath(from), dst = longPath(to);
+            fs::create_directories(dst, ec);
+            if (ec) return false;
+            bool ok = true;
+            bool linkWorks = link;
+            for (fs::recursive_directory_iterator it(src, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+                 it.increment(ec)) {
+                std::error_code e2;
+                const fs::path rel = it->path().lexically_relative(src);
+                if (it->is_directory(e2)) {
+                    fs::create_directories(dst / rel, e2);
+                } else {
+                    bool done = false;
+                    if (linkWorks) {
+                        fs::create_hard_link(it->path(), dst / rel, e2);
+                        if (!e2) done = true;
+                        else linkWorks = false; // another drive / a file system without links: copy from here on
+                        e2.clear();
+                    }
+                    if (!done) fs::copy_file(it->path(), dst / rel, fs::copy_options::overwrite_existing, e2);
+                }
+                if (e2) ok = false;
+            }
+            return ok && !ec;
+        }
+
+        /// Puts the set's packs into `folder` (or empties the pack lists when there is no set). Packs already installed from
+        /// the same set (same stamp) are kept: copying a few thousand files twice per "Play now" is the slow part.
+        void installPackSet(fs::path const& folder, PackSetInfo const& s, Result& res) {
+            std::error_code ec;
+            const char* emptyList = "[]\n";
+            const fs::path stampFile = folder / "ma4_packs.txt";
+            const std::string want = s.ok ? s.name + "\n" + s.stamp + "\n" : std::string();
+            const bool same = s.ok && readText(stampFile) == want;
+            if (!same) {
+                fs::remove_all(longPath(folder / "resource_packs"), ec);
+                fs::remove_all(longPath(folder / "behavior_packs"), ec);
+                fs::remove(stampFile, ec);
+            }
+            bool packsOk = true;
+            if (s.ok && !same) {
+                for (const char* kind : { "resource_packs", "behavior_packs" }) {
+                    if (fs::is_directory(s.dir / kind, ec) && !copyTree(s.dir / kind, folder / kind, true)) packsOk = false;
+                }
+                if (!packsOk) {
+                    fs::remove_all(longPath(folder / "resource_packs"), ec);
+                    fs::remove_all(longPath(folder / "behavior_packs"), ec);
+                    res.packError = "could not copy the packs of the set '" + s.name + "'";
+                }
+            }
+            const bool use = s.ok && packsOk;
+            for (const char* list : { "world_resource_packs.json", "world_behavior_packs.json" }) {
+                std::string body = use ? readText(s.dir / list) : std::string();
+                if (body.empty()) body = emptyList;
+                writeFile(folder / list, body.data(), body.size());
+            }
+            if (use) {
+                if (!same) writeFile(stampFile, want.data(), want.size());
+                res.packSet = s.name;
+            }
+        }
+
+        /// The experiments a behaviour pack with custom blocks / items needs (level.dat "experiments" compound of bytes).
+        void setExperiments(Tag& root, std::vector<std::string> const& names) {
+            if (names.empty()) return;
+            Tag* ex = child(root, "experiments");
+            if (!ex) {
+                root.kids.emplace_back();
+                ex = &root.kids.back();
+                ex->name = "experiments";
+            }
+            ex->type = 10;
+            for (auto const& n : names) setInt(*ex, n.c_str(), 1, 1);
+            setInt(*ex, "experiments_ever_used", 1, 1);
+            setInt(*ex, "saved_with_toggled_experiments", 1, 1);
+        }
     } // namespace
+
+    fs::path packLibraryDir() {
+        const std::wstring local = envVar(L"LOCALAPPDATA");
+        if (local.empty()) return {};
+        return fs::path(local) / L"ma4" / L"Packs";
+    }
+
+    bool copyFolderTree(fs::path const& from, fs::path const& to) { return copyTree(from, to, false); }
+
+    std::string activePackSet() {
+        const fs::path dir = packLibraryDir();
+        if (dir.empty()) return {};
+        std::string text = readText(dir / "active.txt");
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+        return validSetName(text) ? text : std::string();
+    }
+
+    void setActivePackSet(std::string const& name) {
+        const fs::path dir = packLibraryDir();
+        if (dir.empty()) return;
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        const std::string body = validSetName(name) ? name + "\n" : std::string();
+        writeFile(dir / "active.txt", body.data(), body.size());
+    }
 
     Result writeEmptyWorld(fs::path const& worldsDir, std::wstring const& folderName, std::wstring const& levelName) {
         Result res;
@@ -373,6 +540,7 @@ namespace replayexport {
             return res;
         }
         res.folder = folder;
+        const PackSetInfo packSet = readPackSet(activePackSet());
 
         // ---- level.dat
         {
@@ -410,6 +578,8 @@ namespace replayexport {
             setInt(root, "rainLevel", 5, 0);
             setInt(root, "lightningLevel", 5, 0);
             setString(root, "FlatWorldLayers", kVoidLayers);
+            // custom blocks / items of a behaviour pack are experimental features (the Hive pack set needs two)
+            if (packSet.ok) setExperiments(root, packSet.experiments);
 
             Bytes body;
             body.u8(root.type);
@@ -428,11 +598,7 @@ namespace replayexport {
                 return res;
             }
         }
-        const char* emptyList = "[]\n";
-        fs::remove_all(folder / "behavior_packs", ec);
-        fs::remove_all(folder / "resource_packs", ec);
-        writeFile(folder / "world_resource_packs.json", emptyList, 3);
-        writeFile(folder / "world_behavior_packs.json", emptyList, 3);
+        installPackSet(folder, packSet, res);
         {
             const std::string marker = "{\"made_by\":\"ma4 Client\",\"kind\":\"replay\",\"created\":" + std::to_string(nowSec) + "}\n";
             writeFile(folder / "ma4_replay.json", marker.data(), marker.size());

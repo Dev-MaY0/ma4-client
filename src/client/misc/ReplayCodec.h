@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace rcodec {
@@ -122,6 +123,7 @@ namespace rcodec {
         uint64_t items = 0;        // item stacks translated
         uint64_t itemsStandIn = 0; // of which replaced by a stand-in
         uint64_t blocks = 0;       // block ids / palette entries replaced
+        uint64_t blocksHashed = 0; // of which hashed runtime ids (the others are persistent palette names)
         uint64_t packets = 0;      // packets that changed
         uint64_t failed = 0;       // packets that did not parse (passed through unchanged)
     };
@@ -133,6 +135,13 @@ namespace rcodec {
         void setItems(Bytes const& recordedItemRegistryPacket, Bytes const& localItemRegistryPacket);
         /// Blocks: `hashed` = the recording uses hashed runtime ids (StartGame flag); persistent palettes (names) are always handled.
         void setBlocks(bool hashed) { hashedBlocks_ = hashed; }
+        /// Block names (with namespace) the local world defines through a behaviour pack (the Hive pack set of the replay
+        /// world): a persistent palette entry with one of these names is left alone instead of becoming a stand-in.
+        void setCustomBlocks(std::unordered_set<std::string> names) { customBlocks_ = std::move(names); }
+        [[nodiscard]] size_t customBlockCount() const { return customBlocks_.size(); }
+        /// Diagnostics: counts the names of the persistent palette entries that became a stand-in (the codec test prints
+        /// them, to see which server blocks a pack set still lacks). Not owned; nullptr = off.
+        void setStandInLog(std::unordered_map<std::string, uint64_t>* log) { standInLog_ = log; }
         void clear();
 
         /// Rewrites a recorded packet; returns true when `out` holds a changed copy.
@@ -152,7 +161,9 @@ namespace rcodec {
 
         bool itemsActive_ = false;
         bool hashedBlocks_ = true;
-        std::unordered_map<int16_t, int16_t> itemMap_;      // recorded id -> local id (differing ids only)
+        std::unordered_set<std::string> customBlocks_;
+        std::unordered_map<std::string, uint64_t>* standInLog_ = nullptr;
+        std::unordered_map<int16_t, int16_t> itemMap_;    // recorded id -> local id (differing ids only)
         std::unordered_map<int16_t, int16_t> itemStandIn_;  // recorded id -> local stand-in id (items the local game lacks)
         std::unordered_map<int16_t, int16_t> itemStandInArmor_;
         RewriteStats stats_;

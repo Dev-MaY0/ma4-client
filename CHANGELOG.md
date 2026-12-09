@@ -3,6 +3,42 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.12.0] - 2026-12-09
+
+The Hive replay world now uses Hive's own resource / behavior packs and no longer shows vanilla blocks as stand-ins.
+
+### Fixed
+- **Vanilla blocks were replaced by stand-ins.** Some servers (the Hive hub) write their persistent block palettes with
+  names that have no namespace (`air`, `dark_oak_stairs`, `stone`). The rewriter took everything that did not start with
+  `minecraft:` for a server block and swapped ~25,000 ordinary blocks of a hub recording for look-alikes, which is why the
+  replayed world looked gray and broken. A name without a namespace is now vanilla; a vanilla block that was renamed since
+  (`chain` -> `iron_chain`, same states) gets its current name. Only genuinely unknown server blocks stay replaced
+  (123 of ~25,000 in the Hive hub recording).
+- **"One of the resource / behavior packs failed to load".** The community Hive behavior pack has float entity properties
+  written as integers (`"default": 0`, `"range": [0, 1]`), which this game version refuses (`hivemounts:cubee_balloon`). The
+  import rewrites them as real numbers; the red banner is gone.
+
+### Added
+- **Pack sets.** `%LOCALAPPDATA%\ma4\Packs\<set>` holds the resource / behavior packs a server needs (`set.txt`,
+  `blocks.txt`, `resource_packs`, `behavior_packs`). The "Hive" set is imported once from a world the user already has that
+  contains Hive's packs (`geo.hivebedrock`, searched in every account folder; 24 packs, 735 custom blocks) and is imported
+  again when the import format (`format=` in `set.txt`) is older than the code's.
+- **The replay world carries the packs.** `writeEmptyWorld` installs the active set into `Ma4Replay` (packs hard-linked, not
+  copied: ~5 s -> instant; `ma4_packs.txt` stamp skips a second install), lists them in `world_resource_packs.json` /
+  `world_behavior_packs.json` and turns on the experiments the behavior pack needs (`data_driven_items`,
+  `upcoming_creator_features`) in level.dat. Custom blocks, entities and items are drawn with their real models and textures.
+- **The set is chosen from the recording** (`rpacks::detect` counts `namespace:` names in the recorded stream), stored in
+  `active.txt` so the launcher (which rewrites the world after the game closes) installs the same set, and passed to the
+  restarted game as the 4th line of `pending-replay.txt`. Blocks of the set are kept by the rewriter (allow-list) instead of
+  being replaced by stand-ins.
+- `tools/replay-codec-test`: a recording can be played with a pack set's `blocks.txt` (2nd argument); prints the stand-in
+  names; fails when a vanilla block is replaced; `gen/pk.py` reads v2 recordings.
+
+### Not verified
+- Recordings made on the live server with this version (the Hive packs come from the user's community "Hive Games" world
+  copy, not from the live server's own pack), swimming / gliding poses and held items of other players.
+- `founder_ad:*` (founders' hub) blocks are not part of the set and still become stand-ins.
+
 ## [1.11.0] - 2026-12-08
 
 The packet replay is now the only replay, and everything that was missing from it is in.

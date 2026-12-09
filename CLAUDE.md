@@ -100,6 +100,22 @@ CMake caches absolute paths: if this folder is moved / renamed, delete `out/` fi
   `out\codectest.exe`) runs the codec over every `%LOCALAPPDATA%\ma4\Replays\*.ma4pkt`: every packet it understands must
   parse to its last byte, survive the shift round trip, the rewriter must be idempotent; run it after touching the
   codec.
+- `src/client/misc/ReplayPacks.*` - **pack sets** (DLL only, v1.12): the resource / behavior packs a recorded server needs.
+  A set is a folder `%LOCALAPPDATA%\ma4\Packs\<name>` (`set.txt` = name / format / source / fixes / stamp / packs / blocks /
+  `namespace=` / `experiment=` lines, `blocks.txt` = the custom block ids, `resource_packs`, `behavior_packs`).
+  `rpacks::importFromWorlds(allWorldsDirs())` builds the "hive" set from a world that already holds Hive's packs (a BP with
+  header name `geo.hivebedrock`; Hive's own pack is not available to the client, so this is the user's community world copy;
+  never commit a pack set to the repo), `rpacks::detect` picks the set from the decompressed recording (>= 3 hits of a
+  `ns:` name), `loadBlocks` feeds `Rewriter::setCustomBlocks` (blocks of the set are not replaced by stand-ins). The import
+  rewrites float entity properties written as integers (`fixFloatProperties`: "default": 0 / "range": [0, 1] make the game
+  report "failed to load a behavior pack"); bump `kSetFormat` when the import changes. `ReplayWorldExport` installs the
+  set (`installPackSet`: NTFS hard links with `\?\` long paths, `ma4_packs.txt` stamp, world_*_packs.json, level.dat
+  `experiments`), `activePackSet()` (`active.txt`) tells the launcher which set to install, and the restarted game gets the
+  set name as the 4th line of `pending-replay.txt`. Gotchas: a persistent palette name **without a namespace is vanilla**
+  (`air`, `dark_oak_stairs`; `currentNameOf` renames `chain` -> `iron_chain`); the game reads worlds from the account folder
+  `Users\<id>\games\com.mojang\minecraftWorlds` of the signed-in account, and `activeWorldsDir()` takes the newest
+  options.txt, which is a stale account when the game is not running. The game's content log (pack errors) is
+  `%APPDATA%\Minecraft Bedrock\logs\ContentLog*.txt` (empty = the packs load fine).
 - `launcher/OpenWorld.*` also owns `ensureReplayPlaceholder(force)` (empty `Ma4Replay` world written before the game
   starts, also `Ma4Launcher.exe --ensure-placeholder`). With `force` it is written again once the game has been closed
   for a restart into `Ma4Replay`: "Play now" pressed inside the replay world itself wrote the world while the game still

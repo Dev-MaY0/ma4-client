@@ -677,7 +677,7 @@ namespace rcodec {
         }
 
         /// Reads one palette entry; reports its block name and version tag.
-        bool scanBlockNbt(Reader& r, std::string& name, bool& hasVersion, int64_t& version) {
+        bool scanBlockNbt(Reader& r, std::string& name, bool& hasVersion, int64_t& version, size_t* nameBegin = nullptr, size_t* nameEnd = nullptr) {
             const uint8_t root = r.u8();
             if (!r.ok || root != 10) return false;
             skipStr(r); // root name
@@ -690,7 +690,10 @@ namespace rcodec {
                 std::string tag(reinterpret_cast<const char*>(r.d + so), sl);
                 if (t == 8 && tag == "name") {
                     size_t vo, vl;
+                    const size_t ps = r.p;
                     if (!r.str(vo, vl)) return false;
+                    if (nameBegin) *nameBegin = ps;
+                    if (nameEnd) *nameEnd = r.p;
                     name.assign(reinterpret_cast<const char*>(r.d + vo), vl);
                 } else if (t == 3 && tag == "version") {
                     version = r.zig();
@@ -702,16 +705,40 @@ namespace rcodec {
             return r.ok;
         }
 
+        /// A vanilla block name of a persistent palette. Bedrock takes a name without a namespace as "minecraft:<name>", and
+        /// some servers (the Hive hub) write their palettes that way ("air", "dark_oak_stairs"): those are vanilla blocks, not
+        /// server blocks. A short name the vanilla table does not know is not vanilla.
+        bool isVanillaBlockName(std::string const& n) {
+            if (n.rfind("minecraft:", 0) == 0) return true;
+            if (n.find(':') != std::string::npos) return false;
+            int32_t h = 0;
+            return vanillaBlockHash(n, h);
+        }
+
+        /// Vanilla blocks that were renamed after the version a server records with: the current name, empty when the name is not
+        /// one of them. The block states are the same, so only the name is rewritten.
+        std::string currentNameOf(std::string const& n) {
+            static const std::pair<const char*, const char*> renamed[] = {
+                { "chain", "minecraft:iron_chain" }, // 1.21.9: chain -> iron_chain (pillar_axis unchanged)
+            };
+            for (auto const& r : renamed) {
+                if (n == r.first) return r.second;
+            }
+            return {};
+        }
+
         struct BlockCtx {
             bool hashed = true;
             RewriteStats* stats = nullptr;
             bool changed = false;
+            std::unordered_set<std::string> const* custom = nullptr; // names the local world defines itself (pack set)
+            std::unordered_map<std::string, uint64_t>* log = nullptr; // diagnostics: stand-in names
         };
 
         int32_t mapHash(int32_t id, BlockCtx& c) {
             if (!c.hashed || !isCustomBlockHash(id)) return id;
             c.changed = true;
-            if (c.stats) ++c.stats->blocks;
+            if (c.stats) ++c.stats->blocks, ++c.stats->blocksHashed;
             return standInHash("minecraft:stone");
         }
 
@@ -757,13 +784,23 @@ namespace rcodec {
                         std::string name;
                         bool hasV = false;
                         int64_t ver2 = 0;
-                        if (!scanBlockNbt(r, name, hasV, ver2)) return false;
+                        size_t nb = 0, ne = 0;
+                        if (!scanBlockNbt(r, name, hasV, ver2, &nb, &ne)) return false;
                         const size_t e = r.p;
-                        if (!name.empty() && name.rfind("minecraft:", 0) != 0) {
+                        const std::string current = name.empty() || name.find(':') != std::string::npos ? std::string() : currentNameOf(name);
+                        if (!current.empty() && ne > nb) {
+                            // renamed vanilla block: the same NBT with the current name
+                            out.append(reinterpret_cast<const char*>(r.d) + b, nb - b);
+                            wrVar(out, current.size());
+                            out += current;
+                            out.append(reinterpret_cast<const char*>(r.d) + ne, e - ne);
+                            c.changed = true;
+                        } else if (!name.empty() && !isVanillaBlockName(name) && !(c.custom && c.custom->count(name))) {
                             const auto st = replayexport::standInFor(name);
                             out += standInNbt(st.name, st.leaves, hasV, ver2);
                             c.changed = true;
                             if (c.stats) ++c.stats->blocks;
+                            if (c.log) ++(*c.log)[name];
                         } else {
                             out.append(reinterpret_cast<const char*>(r.d) + b, e - b);
                         }
@@ -776,6 +813,7 @@ namespace rcodec {
 
     void Rewriter::clear() {
         itemsActive_ = false;
+        customBlocks_.clear();
         itemMap_.clear();
         itemStandIn_.clear();
         itemStandInArmor_.clear();
@@ -1001,6 +1039,8 @@ namespace rcodec {
         BlockCtx c;
         c.hashed = hashedBlocks_;
         c.stats = &stats_;
+        c.custom = &customBlocks_;
+        c.log = standInLog_;
         Bytes o;
         size_t copied = 0;
         auto copyUpTo = [&](size_t to) {
@@ -1076,6 +1116,8 @@ namespace rcodec {
         BlockCtx c;
         c.hashed = hashedBlocks_;
         c.stats = &stats_;
+        c.custom = &customBlocks_;
+        c.log = standInLog_;
         Bytes sub;
         for (uint64_t i = 0; i < cnt; ++i) {
             if (!rewriteSubChunkData(pr, sub, c)) return false;

@@ -2,6 +2,7 @@
 #include "PacketReplay.h"
 #include "PacketProbe.h"
 #include "ReplayCodec.h"
+#include "ReplayPacks.h"
 #include "client/Ma4.h"
 #include "client/misc/Notifications.h"
 #include "client/event/Eventing.h"
@@ -209,6 +210,7 @@ namespace PacketReplay {
         bool g_chunksInjected = false; // reset by StartGame / ChangeDimension
         std::wstring g_chunksFor;      // the recording whose chunks the world holds
         rcodec::Rewriter g_rewriter;   // server-only blocks / items -> vanilla stand-ins
+        std::string g_packSet;         // the pack set the replay world was written with ("" = none, e.g. pkplay in another world)
 
         std::mutex g_loadMutex;
         std::shared_ptr<Loaded> g_loaded; // result of the worker thread
@@ -646,6 +648,8 @@ namespace PacketReplay {
                 hashed = true;
             }
             g_rewriter.setBlocks(hashed);
+            // the world's own packs define the server's custom blocks: they stay what they are
+            if (!g_packSet.empty()) g_rewriter.setCustomBlocks(rpacks::loadBlocks(g_packSet));
             // Level chunks first, their sub chunks a few ticks later: the client needs time between the two (a burst of
             // both in one go leaves the sub chunks without a chunk to land in).
             std::stable_partition(g_play.pkts.begin(), g_play.pkts.begin() + static_cast<std::ptrdiff_t>(g_play.snapCount),
@@ -658,9 +662,10 @@ namespace PacketReplay {
             }
             g_playActive = true;
             Ma4::getNotifications().push(std::wstring(L"\u30EA\u30D7\u30EC\u30A4\u518D\u751F\u4E2D  P:\u4E00\u6642\u505C\u6B62  \u2190\u2192:\u00B110\u79D2  \u2191\u2193:\u901F\u5EA6  F:\u8FFD\u5F93"));
-            Logger::Info("PacketReplay: playing '{}' ({} packets, {} s, items {}, avatar {})", util::WStrToStr(g_play.name),
-                         g_play.pkts.size(), g_play.duration / 1000, g_rewriter.itemsActive() ? "translated" : "as recorded",
-                         g_play.hasAvatar ? "yes" : "no");
+            Logger::Info("PacketReplay: playing '{}' ({} packets, {} s, items {}, avatar {}, pack set '{}' with {} blocks)",
+                         util::WStrToStr(g_play.name), g_play.pkts.size(), g_play.duration / 1000,
+                         g_rewriter.itemsActive() ? "translated" : "as recorded", g_play.hasAvatar ? "yes" : "no", g_packSet,
+                         g_rewriter.customBlockCount());
         }
 
         void endPlayback() {
@@ -1214,14 +1219,27 @@ namespace PacketReplay {
         return g_status;
     }
 
-    void writePending(std::filesystem::path const& file) {
+    std::string detectPackSet(std::filesystem::path const& file) {
+        std::ifstream f(file, std::ios::binary);
+        if (!f) return {};
+        Header h;
+        if (!readHeader(f, h)) return {};
+        std::string comp(static_cast<size_t>(h.compSize), '\0');
+        if (!f.read(comp.data(), static_cast<std::streamsize>(h.compSize))) return {};
+        std::string raw;
+        if (!decompressBuf(comp.data(), comp.size(), static_cast<size_t>(h.rawSize), raw)) return {};
+        return rpacks::detect(raw.data(), raw.size());
+    }
+
+    void writePending(std::filesystem::path const& file, std::string const& packSet) {
         std::error_code ec;
         std::filesystem::create_directories(pendingPath().parent_path(), ec);
         std::ofstream f(pendingPath(), std::ios::binary | std::ios::trunc);
         f << util::WStrToStr(file.wstring()) << "\n"
           << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()
           << "\n"
-          << GetCurrentProcessId() << "\n"; // the request is for the game that is started next, not for this one
+          << GetCurrentProcessId() << "\n" // the request is for the game that is started next, not for this one
+          << packSet << "\n";
     }
 
     void consumePending() {
@@ -1231,12 +1249,13 @@ namespace PacketReplay {
         nextCheck = now + 500;
         std::error_code ec;
         if (!std::filesystem::exists(pendingPath(), ec)) return;
-        std::string path, stamp, writer;
+        std::string path, stamp, writer, packSet;
         {
             std::ifstream f(pendingPath(), std::ios::binary);
             std::getline(f, path);
             std::getline(f, stamp);
             std::getline(f, writer);
+            std::getline(f, packSet);
         }
         // "Play now" writes the request and then restarts the game: the game that wrote it must leave it for the next one
         // (it used to consume it itself and the restarted game found nothing)
@@ -1249,7 +1268,9 @@ namespace PacketReplay {
         }
         int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         if (path.empty() || nowMs - at > 5 * 60 * 1000) return; // a stale request must not start a replay out of the blue
-        Logger::Info("PacketReplay: pending request '{}'", path);
+        while (!packSet.empty() && (packSet.back() == '\r' || packSet.back() == ' ')) packSet.pop_back();
+        g_packSet = packSet; // the world was written with these packs (Play now): their blocks are real here
+        Logger::Info("PacketReplay: pending request '{}' (pack set '{}')", path, g_packSet);
         play(std::filesystem::path(util::StrToWStr(path)));
     }
 

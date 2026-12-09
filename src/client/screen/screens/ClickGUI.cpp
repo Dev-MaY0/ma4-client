@@ -19,6 +19,7 @@
 #include "client/screen/ios/IosBridge.h"
 #include "util/Logger.h"
 #include "client/misc/PacketReplay.h"
+#include "client/misc/ReplayPacks.h"
 #include "client/misc/ReplayWorldExport.h"
 #include "client/misc/OpenWorldRequest.h"
 
@@ -481,6 +482,12 @@ void ClickGUI::startPlayNow(uint64_t id) {
                 status = LocalizeString::get("client.ui.replay.openNoFolder");
                 failed = true;
             } else {
+                // the packs of the recorded server (Hive: its blocks, items, entities, models, textures) are installed into the
+                // world; the library is filled from a world of the player that carries them (first use only, a few seconds)
+                const std::string imported = rpacks::importFromWorlds(rpacks::allWorldsDirs());
+                if (!imported.empty()) Logger::Info("ReplayPacks: {}", imported);
+                const std::string packSet = PacketReplay::detectPackSet(file);
+                replayexport::setActivePackSet(packSet);
                 // an empty world is enough: the replayed packets bring terrain, mobs and players
                 auto res = replayexport::writeEmptyWorld(worlds, L"Ma4Replay", L"Ma4 Replay");
                 if (!res.ok) {
@@ -488,7 +495,9 @@ void ClickGUI::startPlayNow(uint64_t id) {
                                         std::wstring(res.error.begin(), res.error.end()));
                     failed = true;
                 } else {
-                    PacketReplay::writePending(file);
+                    if (!res.packError.empty()) Logger::Warn("ReplayPacks: {}", res.packError);
+                    Logger::Info("ReplayPacks: pack set '{}' (detected '{}')", res.packSet, packSet);
+                    PacketReplay::writePending(file, res.packSet);
                     failed = !requestGameRestart(
                         [state](std::wstring const& text) {
                             std::lock_guard<std::mutex> lock(state->m);

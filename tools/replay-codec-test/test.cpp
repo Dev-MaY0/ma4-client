@@ -6,8 +6,11 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
 #include <map>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using namespace rcodec;
@@ -57,6 +60,16 @@ static std::string makeRegistry(std::vector<std::pair<std::string, int16_t>> con
 
 int main(int argc, char** argv) {
     fs::path dir = argc > 1 ? fs::path(argv[1]) : fs::path(getenv("LOCALAPPDATA")) / "ma4" / "Replays";
+    // argv[2]: a pack set's blocks.txt (the names its behaviour pack defines): those blocks are kept instead of stood in
+    std::unordered_set<std::string> packBlocks;
+    if (argc > 2) {
+        std::ifstream bf(argv[2]);
+        for (std::string line; std::getline(bf, line);) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (!line.empty()) packBlocks.insert(line);
+        }
+        printf("pack set blocks: %zu\n", packBlocks.size());
+    }
     std::map<int, int> seen;
     int plPackets = 0, plRecs = 0, apPackets = 0, eqPackets = 0, eqChanged = 0, chunkChanged = 0, subChanged = 0, chunkPackets = 0, subPackets = 0;
     uint64_t blocks = 0;
@@ -73,6 +86,9 @@ int main(int argc, char** argv) {
         Rewriter rw;
         rw.setItems(makeRegistry(rec), makeRegistry(loc));
         rw.setBlocks(true);
+        rw.setCustomBlocks(packBlocks);
+        std::unordered_map<std::string, uint64_t> standIns;
+        rw.setStandInLog(&standIns);
         CHECK(rw.itemsActive(), "item registry parse");
         for (auto& p : pk) {
             ++seen[p.id];
@@ -131,7 +147,19 @@ int main(int argc, char** argv) {
         }
         auto st = rw.stats();
         blocks += st.blocks;
-        printf("  rewriter: items %llu (stand-in %llu) blocks %llu packets %llu\n", (unsigned long long)st.items, (unsigned long long)st.itemsStandIn, (unsigned long long)st.blocks, (unsigned long long)st.packets);
+        printf("  rewriter: items %llu (stand-in %llu) blocks %llu (hashed ids %llu) packets %llu\n", (unsigned long long)st.items,
+               (unsigned long long)st.itemsStandIn, (unsigned long long)st.blocks, (unsigned long long)st.blocksHashed,
+               (unsigned long long)st.packets);
+        // a palette name without a namespace is a vanilla block ("air", "dark_oak_stairs" in the Hive hub): never a stand-in
+        for (auto& [n, c] : standIns) CHECK(n.find(':') != std::string::npos && n.rfind("minecraft:", 0) != 0, "vanilla block '%s' replaced by a stand-in", n.c_str());
+        if (!standIns.empty()) {
+            std::vector<std::pair<uint64_t, std::string>> top;
+            for (auto& [n, c] : standIns) top.push_back({ c, n });
+            std::sort(top.rbegin(), top.rend());
+            printf("  stand-in block names (%zu distinct):", top.size());
+            for (size_t i = 0; i < top.size() && i < 40; ++i) printf(" %s=%llu", top[i].second.c_str(), (unsigned long long)top[i].first);
+            printf("\n");
+        }
     }
     printf("playerlist packets %d records %d | addplayer %d | equipment %d changed %d | levelchunk %d changed %d | subchunk %d changed %d | blocks replaced %llu\n",
            plPackets, plRecs, apPackets, eqPackets, eqChanged, chunkPackets, chunkChanged, subPackets, subChanged, (unsigned long long)blocks);

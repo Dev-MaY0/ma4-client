@@ -94,7 +94,12 @@ namespace PacketReplay {
     [[nodiscard]] Status status();
 
     // ---- hand-over across the game restart: "Play now" writes a pending request, the restarted game consumes it
-    void writePending(std::filesystem::path const& file);
+    /// The pack set (ReplayPacks.h) a recording needs, "" when none: its blocks / items / entities by namespace. Reads and
+    /// decompresses the file, so call it from a worker thread.
+    [[nodiscard]] std::string detectPackSet(std::filesystem::path const& file);
+    /// `packSet` = the set the replay world was written with: the restarted game then keeps its blocks instead of replacing
+    /// them with stand-ins.
+    void writePending(std::filesystem::path const& file, std::string const& packSet = {});
     /// Called every tick: starts the pending replay once a world is joined.
     void consumePending();
 
