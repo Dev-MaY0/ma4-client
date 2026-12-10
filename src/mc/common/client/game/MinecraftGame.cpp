@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "MinecraftGame.h"
 #include "mc/Addresses.h"
+#include "GameLocator.h"
 
 namespace {
     struct ClientInterface {
@@ -22,7 +23,13 @@ SDK::FontRepository* SDK::MinecraftGame::getFontRepository() {
 }
 
 SDK::ClientInstance* SDK::MinecraftGame::getPrimaryClientInstance() {
-    const auto& clients = hat::member_at<std::map<uint8_t, ClientInterface>>(this, 0x9D0);
+    // the offset of the map moved between game versions (0x9D0 in 1.26.65, 0x9F8 in 1.26.70): GameLocator finds it
+    const size_t mapOffset = GameLocator::clientMapOffset();
+    if (!mapOffset || GameLocator::minecraftGame() != reinterpret_cast<uintptr_t>(this)) return nullptr;
+    const auto& clients = hat::member_at<std::map<uint8_t, ClientInterface>>(this, mapOffset);
     const auto primary = clients.find(0);
-    return primary != clients.end() ? primary->second.clientInstance.get() : nullptr;
+    if (primary == clients.end()) return nullptr;
+    auto* entry = primary->second.clientInstance.get();
+    return reinterpret_cast<ClientInstance*>(
+        GameLocator::clientInstanceObject(reinterpret_cast<uintptr_t>(entry), reinterpret_cast<uintptr_t>(this)));
 }

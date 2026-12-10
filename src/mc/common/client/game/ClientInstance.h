@@ -6,7 +6,9 @@
 namespace SDK {
     class ClientInstance {
     public:
-        CLASS_FIELD(class MinecraftGame*, minecraftGame, 0x1C8);
+        // 1.26.65: a field at 0x1C8, moved in 1.26.70: GameLocator finds the game by what is inside it
+        __declspec(property(get = __get_minecraftGame)) class MinecraftGame* minecraftGame;
+        class MinecraftGame* __get_minecraftGame();
         CLASS_FIELD(class Minecraft*, minecraft, 0x1D0);
         CLASS_FIELD(class LevelRenderer*, levelRenderer, 0x1E0);
         CLASS_FIELD(class PacketSender*, packetSender, 0x1F0);

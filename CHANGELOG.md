@@ -3,6 +3,31 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.12.1] - 2026-12-10
+
+Minecraft 1.26.70 came out and moved the game's internal structures: ma4 crashed it. ma4 now refuses to touch a game version it
+does not know, and the groundwork for finding the new layout is in.
+
+### Fixed
+- **No more crashes on an unsupported game.** ma4 read game memory through fixed offsets and hooks, which on 1.26.70 (the game's
+  `ClientInstance`, `MinecraftGame` and `Player` moved, ten signatures are gone) ended in an access violation inside the game. On
+  a game version outside `Ma4::supportedMinecraftVersions` (1.26.6x) ma4 now installs nothing, logs it and shows a message box
+  that says so. Developer override: `%LOCALAPPDATA%\ma4llow-unsupported.flag`.
+
+### Added
+- `GameLocator` (`src/mc/common/client/game`): finds `MinecraftGame` and its `std::map` of client instances by what is inside
+  (a one-entry map, key 0, a pointer that starts with a vtable) instead of a chain of offsets (1.26.65: app+8 -> +0x20 -> +0x48,
+  1.26.70: app+0x10 -> +0x100 -> +0x18, map at 0x9D0 -> 0x9F8), and resolves the real `ClientInstance` object behind the pointer
+  the map holds (1.26.70: an interface 0xA0 bytes into the object). `CLASS_FIELD_DYN` + `src/mc/Offsets.*`: a field whose offset
+  is looked up at run time (first user: `Player::packetSender`, found by the pointer the `ClientInstance` also holds).
+- Dead signatures are always logged at startup ("Signature #n did not resolve").
+- `GameLayoutProbe` (developer only, `probe.flag` / `probe.nohooks`): logs where the SDK's fields really are in the running game
+  (`LAYOUT ...` lines in the ma4 log), plus offline tools used to find them.
+
+### Known
+- 1.26.70 is **not supported yet**: the layout of ClientInstance / Player / Level and the signatures of the mouse input, the
+  overlay colour, ping, turn delta, name tags and a few more have to be found again.
+
 ## [1.12.0] - 2026-12-09
 
 The Hive replay world now uses Hive's own resource / behavior packs and no longer shows vanilla blocks as stand-ins.

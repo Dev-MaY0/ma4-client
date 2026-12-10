@@ -1,18 +1,15 @@
 #include "pch.h"
 #include "ClientInstance.h"
 
+#include "GameLocator.h"
 #include "Platform_GameCore.h"
 
 SDK::ClientInstance* SDK::ClientInstance::instance = nullptr;
 
 SDK::ClientInstance* SDK::ClientInstance::get() {
     if (!instance) {
-        const auto platform = Platform_GameCore::get();
-        if (!platform) {
-            return nullptr;
-        }
-
-        const auto mcgame = platform->getMinecraftGame();
+        // MinecraftGame is found by what is inside it (the client map), not by a chain of offsets: see GameLocator.h
+        const auto mcgame = reinterpret_cast<MinecraftGame*>(GameLocator::minecraftGame());
         if (!mcgame) {
             return nullptr;
         }
@@ -20,6 +17,10 @@ SDK::ClientInstance* SDK::ClientInstance::get() {
         instance = mcgame->getPrimaryClientInstance();
     }
     return instance;
+}
+
+SDK::MinecraftGame* SDK::ClientInstance::__get_minecraftGame() {
+    return reinterpret_cast<MinecraftGame*>(GameLocator::minecraftGame());
 }
 
 SDK::BlockSource* SDK::ClientInstance::getRegion() {

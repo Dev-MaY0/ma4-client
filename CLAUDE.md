@@ -141,4 +141,18 @@ CMake caches absolute paths: if this folder is moved / renamed, delete `out/` fi
   (SpotifyHUD, the plugin registry). Code that draws from inside another toolkit frame (a HUD preview in the menu) must
   check `Ui::inFrame()` instead of calling `beginFrame()` again.
 - Game hooks / signatures (`src/mc`, `src/client/memory`) are version specific and cannot be verified without the game.
+- **Game updates** (v1.12.1): a game version outside `Ma4::supportedMinecraftVersions` makes `startThreadImpl` stop right after
+  the version check (no signatures, no hooks, a message box, `g_inert` so DllMain detach has nothing to undo): the fixed offsets
+  and vtable indices crash the game on a layout that moved (1.26.70 did). Developer override: `%LOCALAPPDATA%\ma4\allow-unsupported.flag`
+  (+ `probe.flag` / `probe.nohooks` = only the layout probe runs, `GameLayoutProbe.cpp` writes `LAYOUT ...` lines to the log).
+  Add the new version to `supportedMinecraftVersions` only after it was run in singleplayer. `SDK::GameLocator` finds
+  `MinecraftGame` / its client map / the real `ClientInstance` object by structure instead of offsets, `CLASS_FIELD_DYN` +
+  `Offsets.*` look a field up at run time; both fall back to the 1.26.65 values. Facts found on 1.26.70 (all unverified on
+  1.26.65 except the old chain): window application global found by signature `4C 89 3D ? ? ? ? 4D 85 FF` in
+  `MainWindow::_windowProcCallback`; `MinecraftGame = [[[app+0x10]+0x100]+0x18]`, client map at +0x9F8 (was +0x9D0), the map
+  holds an interface pointer 0xA0 bytes into the `ClientInstance` object, which keeps the game at +0x1D0 (was +0x1C8);
+  `Player::packetSender` is no longer 0x820. Still to be found for 1.26.70: ten signatures (mouse input, overlay colour,
+  ping, turn delta, Molang, attack, setNameTag, displayClientMessage, subtitle), the remaining ClientInstance / MinecraftGame /
+  Player / Actor offsets, the vtable indices. Tools used: MinGW `objdump -d` on the game exe for disassembly (the exe is
+  readable in `C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_*`), a byte-pattern scanner in Python.
 

@@ -17,6 +17,7 @@
 #include "misc/ClientMessageQueue.h"
 #include "misc/ServerDetection.h"
 #include "misc/TempStorage.h"
+#include "misc/GameLayoutProbe.h"
 #include "input/Keyboard.h"
 #include "memory/hook/Hooks.h"
 #include "event/Eventing.h"
@@ -72,6 +73,7 @@ namespace {
     alignas(Notifications) char notificaitonsBuf[sizeof(Notifications)] = {};
 
     bool hasInjected = false;
+    bool g_inert = false; // unsupported game version: nothing was installed, nothing to remove
 
     struct DllMainCall {
         HINSTANCE hinstDLL;
@@ -207,6 +209,34 @@ DWORD __stdcall startThreadImpl(HINSTANCE dll) {
         }
 
         Logger::Warn(ss.str());
+
+        // A game version that was never checked is not "mostly working": ma4 reads game memory through fixed offsets, so on an
+        // updated game its hooks crash it. Stay inactive and say so. Developer override (porting to a new game version):
+        // %LOCALAPPDATA%\ma4\allow-unsupported.flag
+        bool allowed = false;
+        {
+            wchar_t* local = nullptr;
+            size_t len = 0;
+            if (_wdupenv_s(&local, &len, L"LOCALAPPDATA") == 0 && local) {
+                std::error_code ec;
+                allowed = std::filesystem::exists(std::filesystem::path(local) / L"ma4" / L"allow-unsupported.flag", ec);
+                free(local);
+            }
+        }
+        if (!allowed) {
+            g_inert = true;
+            Logger::Warn("ma4 stays inactive on this game version (no hooks installed).");
+            const std::wstring gameVer = util::StrToWStr(Ma4::get().gameVersion);
+            std::wstring text = L"Minecraft " + gameVer + L" には ma4 Client " + util::StrToWStr(std::string(Ma4::version)) +
+                                L" はまだ対応していません。\n"
+                                L"ゲームを壊さないよう、ma4 は何もせず停止します。\n"
+                                L"(対応バージョン: 1.26.6x)\n\n"
+                                L"Minecraft " + gameVer + L" is not supported by this ma4 Client yet.\n"
+                                L"ma4 stays inactive so the game is not harmed. (supported: 1.26.6x)";
+            MessageBoxW(nullptr, text.c_str(), L"ma4 Client", MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+            return 0ul;
+        }
+        Logger::Warn("allow-unsupported.flag exists: continuing on an unsupported game version (developer mode).");
     }
 
     std::vector<std::pair<SigImpl*, SigImpl*>> sigList = {
@@ -311,10 +341,34 @@ DWORD __stdcall startThreadImpl(HINSTANCE dll) {
 
     new (keyboardBuf) Keyboard();
 
+    // Dead signatures are always logged: after a game update this is the first thing to look at.
+    for (size_t i = 0; i < sigList.size(); ++i) {
+        auto* sig = sigList[i].first;
+        if (sig->mod && !sig->result) Logger::Warn("Signature #{} {} did not resolve", i, sig->name);
+    }
+
     Logger::Info("Waiting for game to load..");
+
+    layoutprobe::dumpFromGlobal(Signatures::Misc::Platform_GameCore.result);
 
     while (!SDK::ClientInstance::get()) {
         std::this_thread::sleep_for(10ms);
+    }
+
+    // Developer switch for a game update: let the game run without ma4's hooks so the layout probe can read it undisturbed.
+    {
+        std::error_code ec;
+        wchar_t* local = nullptr;
+        size_t len = 0;
+        bool skip = false;
+        if (_wdupenv_s(&local, &len, L"LOCALAPPDATA") == 0 && local) {
+            skip = std::filesystem::exists(std::filesystem::path(local) / L"ma4" / L"probe.nohooks", ec);
+            free(local);
+        }
+        if (skip) {
+            Logger::Info("probe.nohooks exists: ma4 stays idle (layout probe only)");
+            return 0ul;
+        }
     }
 
     Ma4::get().initialize(dll);
@@ -350,6 +404,11 @@ BOOL WINAPI DllMainImpl(HINSTANCE hinstDLL, // handle to DLL module
         CloseHandle(CreateThread(nullptr, 0, startThread, hinstDLL, 0, nullptr));
     } else if (fdwReason == DLL_PROCESS_DETACH) {
         if (reserved != nullptr) {
+            hasInjected = false;
+            return TRUE;
+        }
+
+        if (g_inert) {
             hasInjected = false;
             return TRUE;
         }

@@ -4,6 +4,7 @@
 #include "PlayerInventory.h"
 #include "mc/common/network/PacketSender.h"
 #include "GameMode.h"
+#include "mc/Offsets.h"
 #include "SerializedSkinRef.h"
 #include <string>
 
@@ -26,6 +27,6 @@ namespace SDK {
         // @dump-wbds Player::getName, 3
         CLASS_FIELD(std::string, playerName, 0xBE8); // xref: getName
         // @dump-wbds ServerPlayer::sendNetworkPacket, 18
-        CLASS_FIELD(PacketSender*, packetSender, 0x820); // xref: Player::Player a3
+        CLASS_FIELD_DYN(PacketSender*, packetSender, SDK::offsets::playerPacketSender(this)); // 0x820 in 1.26.65, found at run time
     };
 }

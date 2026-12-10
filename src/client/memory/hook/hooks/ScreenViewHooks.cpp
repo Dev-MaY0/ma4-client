@@ -25,10 +25,12 @@ void __fastcall ScreenViewHooks::setupAndRender(SDK::ScreenView* view, void* ctx
 
     static bool hasInitPacketSender = false;
     if (!hasInitPacketSender) {
-        if (SDK::ClientInstance::get()->getLocalPlayer()) {
-            Ma4::getHooks().get<PacketHooks>().initPacketSender(
-                SDK::ClientInstance::get()->getLocalPlayer()->packetSender);
-            hasInitPacketSender = true;
+        if (auto* lp = SDK::ClientInstance::get()->getLocalPlayer()) {
+            // null when the offset is not known for this game version: try again next frame instead of crashing
+            if (auto* sender = lp->packetSender) {
+                Ma4::getHooks().get<PacketHooks>().initPacketSender(sender);
+                hasInitPacketSender = true;
+            }
         }
     }
 
