@@ -63,6 +63,7 @@ std::string const& SDK::Actor::getNameTag() const {
 }
 
 void SDK::Actor::setNameTag(std::string* nametag) {
+    if (!Signatures::Actor_setNameTag.result) return; // signature not found on this game version
     reinterpret_cast<void(__fastcall*)(Actor*, std::string*)>(Signatures::Actor_setNameTag.result)(this, nametag);
 }
 

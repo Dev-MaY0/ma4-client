@@ -18,6 +18,10 @@ namespace memory {
 
         std::string_view name;
         std::optional<mnem::signature> signature;
+        /// second pattern tried when `signature` is not found (the same code compiled differently by a newer game version);
+        /// `matchedAlt` tells the resolver which one matched
+        std::optional<mnem::signature> altSignature;
+        bool matchedAlt = false;
 
     protected:
         std::function<uintptr_t(signature_store& store, uintptr_t res)> on_resolve;

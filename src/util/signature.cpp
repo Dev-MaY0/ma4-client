@@ -23,6 +23,11 @@ bool memory::signature_store::resolve() {
 
     scan_result = reinterpret_cast<uintptr_t>(
         scanner.scan_signature(this->signature.value())); // memory::findSignature(this->signature, mod);
+    matchedAlt = false;
+    if (!scan_result && altSignature.has_value()) {
+        scan_result = reinterpret_cast<uintptr_t>(scanner.scan_signature(this->altSignature.value()));
+        matchedAlt = scan_result != 0;
+    }
     if (!scan_result) return false;
     result = on_resolve(*this, scan_result);
     return true;

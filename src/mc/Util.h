@@ -1,4 +1,5 @@
 #pragma once
+#include "Layout.h"
 
 #define CLASS_FIELD(type, name, offset)                                                 \
     __declspec(property(get = __get_field_##name, put = __set_field_##name)) type name; \

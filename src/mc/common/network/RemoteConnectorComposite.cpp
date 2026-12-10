@@ -25,6 +25,9 @@ SDK::RemoteConnector* SDK::RemoteConnectorComposite::getActiveConnector() {
 }
 
 SDK::Social::GameConnectionInfo* SDK::RemoteConnectorComposite::getConnectionInfo() {
+    // 1.26.70: the connection info (server address, third party info) moved by +0x18 in singleplayer (empty strings), but only a
+    // real multiplayer session can confirm every field and the layout probe never joins one: "no connection info" until then.
+    if (layout::gen70) return nullptr;
     auto* composite = get();
     if (!composite) return nullptr;
 

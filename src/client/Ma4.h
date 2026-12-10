@@ -69,9 +69,10 @@ public:
     Ma4() = default;
     ~Ma4() = default;
 
-    static constexpr std::string_view version = "v1.12.1";
-    static constexpr std::array<std::string_view, 1> supportedMinecraftVersions = {
+    static constexpr std::string_view version = "v1.13.0";
+    static constexpr std::array<std::string_view, 2> supportedMinecraftVersions = {
         "1.26.6x",
+        "1.26.70",
     };
 
     [[nodiscard]] static constexpr bool supportsMinecraftVersion(std::string_view version) noexcept {

@@ -13,6 +13,12 @@ public:
 
     explicit SigImpl(decltype(on_resolve) onResolve, mnem::signature sig, std::string_view name)
         : signature_store("Minecraft.Windows.exe", onResolve, sig, name) {}
+
+    /// `alt` is tried when `sig` is not found (see signature_store::altSignature)
+    explicit SigImpl(decltype(on_resolve) onResolve, mnem::signature sig, std::string_view name, mnem::signature alt)
+        : signature_store("Minecraft.Windows.exe", onResolve, sig, name) {
+        altSignature = alt;
+    }
 };
 
 class Signatures {
@@ -23,10 +29,15 @@ public:
                                                  },
                                                   "4C 89 3D ? ? ? ? 4D 85 FF"_sig, "Platform_GameCore" };
 
-        inline static SigImpl mouseDevice { [](memory::signature_store& store, uintptr_t) {
-                                               return store.deref(2);
-                                           },
-                                            "89 15 ? ? ? ? C7 47"_sig, "MouseDevice::_instance" };
+        // 1.26.70 (alt): the instance starts with the `mov dword ptr [rip+x], -1` (clickX / clickY) of Mouse::processInputQueue,
+        // that instruction is 4 bytes longer than the `mov [rip+x], edx` of 1.26.6x
+        inline static SigImpl mouseDevice {
+            [](memory::signature_store& store, uintptr_t) {
+                return store.matchedAlt ? store.deref(2) + 4 : store.deref(2);
+            },
+            "89 15 ? ? ? ? C7 47"_sig, "MouseDevice::_instance",
+            "C7 05 ? ? ? ? FF FF FF FF 48 8B 0D ? ? ? ? 48 8B 05 ? ? ? ? 48 29 C1 48 C1 E9 02 69 C9 CD CC CC CC 89 4C 24 ? 85 C9"_sig
+        };
 
         inline static SigImpl thirdPersonNametag {
             [](memory::signature_store&, uintptr_t res) {
@@ -138,7 +149,9 @@ public:
             return res;
         },
         "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC ? 44 0F 29 44 24 ? 0F 29 7C 24 ? 0F 29 74 24 ? 49 89 CE C7 05 ? ? ? ? FF FF FF FF 48 8B 0D ? ? ? ? 48 8B 05 ? ? ? ? 48 29 C1 48 C1 E9 02 69 C9 CD CC CC CC 89 4C 24 ? 85 C9"_sig,
-        "Mouse::processInputQueue"
+        "Mouse::processInputQueue",
+        // 1.26.70: 0x88 byte frame (imm32 form) and rcx kept in a stack slot instead of r14
+        "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC ? ? ? ? 44 0F 29 44 24 ? 0F 29 7C 24 ? 0F 29 74 24 ? 48 89 4C 24 ? C7 05 ? ? ? ? FF FF FF FF 48 8B 0D ? ? ? ? 48 8B 05 ? ? ? ? 48 29 C1 48 C1 E9 02 69 C9 CD CC CC CC 89 4C 24 ? 85 C9"_sig
     };
 
     inline static SigImpl RenderController_getOverlayColor { [](memory::signature_store& store, uintptr_t) {

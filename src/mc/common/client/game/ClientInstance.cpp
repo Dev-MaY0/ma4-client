@@ -24,19 +24,19 @@ SDK::MinecraftGame* SDK::ClientInstance::__get_minecraftGame() {
 }
 
 SDK::BlockSource* SDK::ClientInstance::getRegion() {
-    return memory::callVirtual<BlockSource*>(this, 0x1D);
+    return memory::callVirtual<BlockSource*>(this, layout::pick(0x1D, 0xC));
 }
 
 SDK::LocalPlayer* SDK::ClientInstance::getLocalPlayer() {
-    return memory::callVirtual<LocalPlayer*>(this, 0x1E);
+    return memory::callVirtual<LocalPlayer*>(this, layout::pick(0x1E, 0xD));
 }
 
 SDK::GuiData* SDK::ClientInstance::getGuiData() {
-    return hat::member_at<GuiData*>(this, 0x668);
+    return hat::member_at<GuiData*>(this, layout::pick(0x668, 0x678));
 }
 
 SDK::Options* SDK::ClientInstance::getOptions() {
-    return hat::member_at<Options*>(this, 0xE00);
+    return hat::member_at<Options*>(this, layout::pick(0xE00, 0xEB0));
 }
 
 SDK::NonOwnerPointer<SDK::SoundPlayerInterface> SDK::ClientInstance::getSoundEngine() {

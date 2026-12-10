@@ -89,7 +89,9 @@ public:
     virtual bool shouldRenderWithTabList() const { return false; }
 
     [[nodiscard]] KeyValue getKeybind() { return std::get<KeyValue>(key); }
-    [[nodiscard]] bool isEnabled() { return std::get<BoolValue>(enabled); };
+    [[nodiscard]] bool isEnabled() { return std::get<BoolValue>(enabled) && layoutSupported(); };
+    /// false on a game generation the module was not verified on (see mc/Layout.h): it then stays off
+    [[nodiscard]] bool layoutSupported() const;
     [[nodiscard]] bool isHud() const { return hud; };
     [[nodiscard]] bool isTextual() const { return textual; };
     [[nodiscard]] bool isVisible() const { return visible; };
@@ -104,6 +106,7 @@ public:
 
     void setEnabled(bool b, bool blockedOverride = false) {
         if (!blockedOverride && isBlocked()) return;
+        if (!layoutSupported()) return;
         b ? onEnable() : onDisable();
         std::get<BoolValue>(enabled) = shouldPersistEnabled() ? b : false;
     }

@@ -240,7 +240,7 @@ static void buildFrame(Frame& f, Env& e, bool hudPreview) {
         pb.setFollow = [](bool) {};
         pb.stop = [] {};
     }
-    f.version = L"v1.12.1";
+    f.version = L"v1.13.0";
     f.str.appName = L"ma4";
     f.logo = e.logo.Get();
     struct M {

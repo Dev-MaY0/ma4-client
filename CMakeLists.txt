@@ -150,6 +150,7 @@ target_compile_options(ma4 PRIVATE
 )
 
 target_link_options(ma4 PRIVATE
+        /MAP # ma4.map: names for the offsets in crash reports (not part of the release)
         $<$<CONFIG:Release>:/INCREMENTAL:NO>
         $<$<CONFIG:Release>:/OPT:REF>
         $<$<CONFIG:Release>:/OPT:ICF>

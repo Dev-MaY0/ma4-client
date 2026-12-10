@@ -15,11 +15,11 @@ namespace {
 }
 
 bool SDK::MinecraftGame::isCursorGrabbed() {
-    return hat::member_at<bool>(this, 0x1F8);
+    return hat::member_at<bool>(this, layout::pick(0x1F8, 0x200));
 }
 
 SDK::FontRepository* SDK::MinecraftGame::getFontRepository() {
-    return hat::member_at<FontRepository*>(this, 0x758);
+    return hat::member_at<FontRepository*>(this, layout::pick(0x758, 0x760));
 }
 
 SDK::ClientInstance* SDK::MinecraftGame::getPrimaryClientInstance() {

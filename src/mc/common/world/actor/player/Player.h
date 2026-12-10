@@ -17,15 +17,15 @@ namespace SDK {
         std::string getXUID();
 
         SerializedSkinRef* getSkin() const {
-            return *reinterpret_cast<SerializedSkinRef* const*>(reinterpret_cast<uintptr_t>(this) + 0xAD8);
+            return *reinterpret_cast<SerializedSkinRef* const*>(reinterpret_cast<uintptr_t>(this) + SDK::layout::pick(0xAD8, 0xAF0));
         }
 
         // @dump-wbds Player::getSupplies, 3
-        CLASS_FIELD(PlayerInventory*, supplies, 0x5E0); // xref: getSupplies
+        CLASS_FIELD(PlayerInventory*, supplies, SDK::layout::pick(0x5E0, 0x5F8)); // xref: getSupplies
         // @dump-wbds Player::getGameMode, 3
-        CLASS_FIELD(GameMode*, gameMode, 0xAC8); // xref: getGameMode
+        CLASS_FIELD(GameMode*, gameMode, SDK::layout::pick(0xAC8, 0xAE0)); // xref: getGameMode
         // @dump-wbds Player::getName, 3
-        CLASS_FIELD(std::string, playerName, 0xBE8); // xref: getName
+        CLASS_FIELD(std::string, playerName, SDK::layout::pick(0xBE8, 0xC00)); // xref: getName
         // @dump-wbds ServerPlayer::sendNetworkPacket, 18
         CLASS_FIELD_DYN(PacketSender*, packetSender, SDK::offsets::playerPacketSender(this)); // 0x820 in 1.26.65, found at run time
     };

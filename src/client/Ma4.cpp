@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "Ma4.h"
+#include "mc/Layout.h"
 #include "BuildTimestamp.h"
 #include "localization/LocalizeString.h"
 
@@ -180,6 +181,7 @@ DWORD __stdcall startThreadImpl(HINSTANCE dll) {
         const auto build = HIWORD(fileInfo->dwFileVersionLS);
 
         Ma4::get().gameVersion = std::format("{}.{}.{}", major, minor, build);
+        SDK::layout::setGameVersion(major, minor, build);
     }
 
     Logger::Info("Minecraft {}", Ma4::get().gameVersion);

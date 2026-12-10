@@ -131,7 +131,7 @@ LRESULT GenericHooks::MainWindow__windowProcCallback(HWND hwnd, UINT msg, WPARAM
                                                                                                   lParam);
 }
 
-bool GenericHooks::Mouse_processInputQueue(void* a1, void* a2, void* a3) {
+bool GenericHooks::Mouse_processInputQueue(void* a1, void* a2, void* a3, void* a4) {
     // The original consumes the queued inputs, so filter them before it runs
     const auto mouse = SDK::MouseDevice::get();
 
@@ -182,7 +182,7 @@ bool GenericHooks::Mouse_processInputQueue(void* a1, void* a2, void* a3) {
         ++it;
     }
 
-    return Mouse_processInputQueueHook->oFunc<decltype(&Mouse_processInputQueue)>()(a1, a2, a3);
+    return Mouse_processInputQueueHook->oFunc<decltype(&Mouse_processInputQueue)>()(a1, a2, a3, a4);
 }
 
 BOOL __stdcall GenericHooks::hkLoadLibraryW(LPCWSTR lib) {

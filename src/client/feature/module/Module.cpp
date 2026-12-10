@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Module.h"
+#include "mc/Layout.h"
 
 #include "client/event/events/RenderLayerEvent.h"
 #include "client/event/events/RenderOverlayEvent.h"
@@ -7,6 +8,10 @@
 bool Module::shouldListenToEvent(uint32_t eventHash) {
     const bool isRenderEvent = eventHash == RenderLayerEvent::hash || eventHash == RenderOverlayEvent::hash;
     return !isRenderEvent || shouldRenderWithTabList() || !Ma4::getModuleManager().shouldHideModulesForTabList();
+}
+
+bool Module::layoutSupported() const {
+    return SDK::layout::moduleVerified(modName);
 }
 
 void Module::loadConfig(SettingGroup& resolvedGroup) {

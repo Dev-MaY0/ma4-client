@@ -22,6 +22,7 @@ namespace SDK {
             static auto sig = Signatures::GuiData_displayClientMessage.result;
             using func_t = void (*)(GuiData*, const std::string&, std::optional<std::string>, bool);
             static auto func = reinterpret_cast<func_t>(sig);
+            if (!func) return; // signature not found on this game version
             func(this, message, {}, false);
         }
     };

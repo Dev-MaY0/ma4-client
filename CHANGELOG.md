@@ -3,6 +3,43 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.13.0] - 2026-12-10
+
+**Minecraft 1.26.70 is supported** (checked in singleplayer): the game starts with ma4, the menu / launcher / Replay page work and
+the packet replay records and plays (also "Play now" with the Hive pack set). Most HUD modules stay off on 1.26.70 until they have
+been checked there (see Known).
+
+### Added
+- **Game layouts per generation**: `SDK::layout::pick(v65, v70)` (`src/mc/Layout.h`) chooses the offset / vtable index of the
+  running game; `Ma4::gameVersion` selects the generation. Ported for 1.26.70: `ClientInstance` (minecraft, level renderer, packet
+  sender, input handler, GuiData, options, cursor position, `getLocalPlayer` / `getRegion` vtable slots), `MinecraftGame`
+  (cursor grabbed, font repository), `Minecraft` (game session, timer), `LevelRenderer` (player), `Actor` (state vector, AABB shape,
+  rotation components), `Player` (supplies, game mode, name, skin; packet sender is looked up at run time), the window handle
+  (`GameCore` falls back to the process' main window).
+- **Alternative signature patterns** (`signature_store::altSignature`, `SigImpl(..., alt)`): `Mouse::processInputQueue` and the
+  `MouseDevice` instance are found again on 1.26.70 (the compiler changed the register use of the same code); the hook forwards
+  its 4th argument as well.
+- **Modules are verified per generation** (`SDK::layout::moduleVerified`): on 1.26.70 only Clock, FPS, CPS, Frame time, Spotify and
+  the Replay recorder run, every other module refuses to turn on instead of reading memory at an offset nobody checked. Add a name
+  to the list in `src/mc/Offsets.cpp` once it was run in the game.
+- 1.26.70 is in `Ma4::supportedMinecraftVersions`; `allow-unsupported.flag` stays a developer switch for newer versions.
+
+### Fixed
+- Direct calls of signatures that may be dead (`GuiData::displayClientMessage`, `LocalPlayer::applyTurnDelta`, Molang variable
+  lookup, `Actor::setNameTag`) return quietly when the signature was not found.
+- `RemoteConnectorComposite::getConnectionInfo()` returns no connection on 1.26.70 (the old offsets read garbage and the Discord
+  presence crashed on it).
+- CHANGELOG: the 1.12.1 entry had a BEL character where `` of the flag path should be.
+
+### Known (1.26.70)
+- Still dead signatures: overlay colour (hit flash), ping, turn delta (freelook / zoom), Molang variables, `Actor::attack`
+  (combo / reach), `Actor::setNameTag` (nickname), `GuiData::displayClientMessage`, sound subtitles.
+- Not checked in the game on 1.26.70, so off or unreliable: every module not listed above, server detection / Discord presence
+  (connection info), the `Level` fields (level data, name, player list) and vtable slots other than the ones the replay uses
+  (`getRuntimeActorList` was matched by its code, not run with live mobs), Molang, ScreenContext / Tessellator based modules,
+  multiplayer in general (ma4 was never injected into a server on 1.26.70).
+- The module list still shows a module that was on before as "on" although it is held off.
+
 ## [1.12.1] - 2026-12-10
 
 Minecraft 1.26.70 came out and moved the game's internal structures: ma4 crashed it. ma4 now refuses to touch a game version it
@@ -12,7 +49,7 @@ does not know, and the groundwork for finding the new layout is in.
 - **No more crashes on an unsupported game.** ma4 read game memory through fixed offsets and hooks, which on 1.26.70 (the game's
   `ClientInstance`, `MinecraftGame` and `Player` moved, ten signatures are gone) ended in an access violation inside the game. On
   a game version outside `Ma4::supportedMinecraftVersions` (1.26.6x) ma4 now installs nothing, logs it and shows a message box
-  that says so. Developer override: `%LOCALAPPDATA%\ma4llow-unsupported.flag`.
+  that says so. Developer override: `%LOCALAPPDATA%\ma4\allow-unsupported.flag`.
 
 ### Added
 - `GameLocator` (`src/mc/common/client/game`): finds `MinecraftGame` and its `std::map` of client instances by what is inside
