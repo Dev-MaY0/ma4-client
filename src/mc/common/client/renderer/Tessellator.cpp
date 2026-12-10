@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Tessellator.h"
+#include "util/DevTrace.h"
 
 bool& SDK::Tessellator::isFormatFixed() {
     return hat::member_at<bool>(this, 0);
@@ -18,10 +19,12 @@ bool& SDK::Tessellator::isNoColor() {
 }
 
 void SDK::Tessellator::vertex(float x, float y, float z) {
+    DEV_TRACE("Tessellator::vertex");
     reinterpret_cast<void (*)(Tessellator*, float, float, float)>(Signatures::Tessellator_vertex.result)(this, x, y, z);
 }
 
 void SDK::Tessellator::begin(Primitive fmt, int numVertices) {
+    DEV_TRACE("Tessellator::begin");
     reinterpret_cast<void (*)(Tessellator*, int, Primitive, int, bool)>(Signatures::Tessellator_begin.result)(
         this, 0, fmt, numVertices, false); // buildFaceData
 }

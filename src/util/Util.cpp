@@ -746,6 +746,10 @@ std::string util::GetProcessorInfo() {
 bool util::TryGetGameTextureBuffer(std::string const& texturePath, std::string& buffer) {
     buffer.clear();
 
+    // 1.26.70: ResourcePackManager::load was called with a ResourceLocation built like the old one and hit one of the game's
+    // debug asserts (int3); nothing in ma4 uses this helper, so it reports "not found" until the layout is known.
+    if (SDK::layout::gen70) return false;
+
     auto clientInstance = SDK::ClientInstance::get();
     if (!clientInstance) {
         return false;

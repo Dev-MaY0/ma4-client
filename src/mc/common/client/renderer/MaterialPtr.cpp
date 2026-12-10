@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "MaterialPtr.h"
 #include "util/Util.h"
+#include "util/DevTrace.h"
 
 SDK::MaterialPtr* SDK::MaterialPtr::getUIColor() {
     static auto uiFillColorMaterial = createMaterial(HashedString("ui_fill_color"));
@@ -23,6 +24,7 @@ SDK::MaterialPtr* SDK::MaterialPtr::getSelectionOverlayMaterial() {
 }
 
 std::shared_ptr<SDK::MaterialPtr> SDK::MaterialPtr::createMaterial(const SDK::HashedString& name) {
+    DEV_TRACE("MaterialPtr::createMaterial");
     static class RenderMaterialGroup* materialGroup =
         Signatures::RenderMaterialGroup__common.as_ptr<class RenderMaterialGroup>();
 

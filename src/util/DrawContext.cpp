@@ -2,6 +2,7 @@
 #include "DrawContext.h"
 #include "client/Ma4.h"
 #include "Util.h"
+#include "DevTrace.h"
 #include "mc/common/client/renderer/Tessellator.h"
 #include "mc/common/client/renderer/MeshUtils.h"
 #include "mc/common/client/renderer/MaterialPtr.h"
@@ -380,11 +381,13 @@ SDK::RectangleArea MCDrawUtil::getRect(d2d::Rect const& rc) {
 }
 
 void MCDrawUtil::flush(bool text, bool mesh) {
+    DEV_TRACE("MCDrawUtil::flush");
     if (mesh) SDK::MeshHelpers::renderMeshImmediately(scn, scn->tess, SDK::MaterialPtr::getUIColor());
     if (text) renderCtx->flushText(0.f);
 }
 
 void MCDrawUtil::drawVignette(d2d::Color const& innerCol, float fade) {
+    DEV_TRACE("MCDrawUtil::drawVignette");
     // jay you should totally make the fade float actually fade in the vignette
     auto tess = scn->tess;
     *scn->shaderColor = innerCol;
@@ -446,6 +449,7 @@ void MCDrawUtil::drawImage(SDK::TexturePtr& texture, Vec2 const& pos, Vec2 const
 }
 
 d2d::Rect MCDrawUtil::drawItem(SDK::ItemStack* item, Vec2 const& pos, float sizeModifier, float opacity) {
+    DEV_TRACE("MCDrawUtil::drawItem");
     SDK::BaseActorRenderContext ctx =
         SDK::BaseActorRenderContext { this->renderCtx->screenContext, this->renderCtx->cinst,
                                       this->renderCtx->cinst->minecraftGame };
@@ -465,6 +469,7 @@ d2d::Rect MCDrawUtil::drawItem(SDK::ItemStack* item, Vec2 const& pos, float size
 }
 
 bool MCDrawUtil::drawActor(SDK::Actor* actor, d2d::Rect const& bounds, float opacity) {
+    DEV_TRACE("MCDrawUtil::drawActor");
     if (!actor || !actor->aabbShape || !actor->stateVector || !renderCtx || !renderCtx->screenContext ||
         !renderCtx->cinst || !renderCtx->cinst->minecraftGame || !scn || !scn->matrix ||
         !Signatures::ActorRenderDispatcher_render.result) {
@@ -673,6 +678,7 @@ void MCDrawUtil::drawPolygon(Vec2 const& center, float radius, int numSides, d2d
 }
 
 void MCDrawUtil::fillRectangle(RectF const& rc, d2d::Color const& color) {
+    DEV_TRACE("MCDrawUtil::fillRectangle");
     auto rect = getRect(rc);
     auto tess = scn->tess;
     tess->begin(SDK::Primitive::Quad, 4);

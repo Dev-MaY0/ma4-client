@@ -5,6 +5,7 @@
 #include "client/localization/LocalizeString.h"
 #include "client/feature/setting/Setting.h"
 #include "client/feature/setting/SettingGroup.h"
+#include <atomic>
 #include <functional>
 #include <optional>
 
@@ -89,7 +90,11 @@ public:
     virtual bool shouldRenderWithTabList() const { return false; }
 
     [[nodiscard]] KeyValue getKeybind() { return std::get<KeyValue>(key); }
-    [[nodiscard]] bool isEnabled() { return std::get<BoolValue>(enabled) && layoutSupported(); };
+    [[nodiscard]] bool isEnabled() { return std::get<BoolValue>(enabled) && layoutSupported() && !faulted; };
+    /// a handler of this module crashed: it was switched off for the rest of the session (turning it on again clears this)
+    [[nodiscard]] bool hasFaulted() const { return faulted; }
+    bool isolateFaults() const override { return true; }
+    void onListenerFault(unsigned long exceptionCode, const void* address) override;
     /// false on a game generation the module was not verified on (see mc/Layout.h): it then stays off
     [[nodiscard]] bool layoutSupported() const;
     [[nodiscard]] bool isHud() const { return hud; };
@@ -107,6 +112,7 @@ public:
     void setEnabled(bool b, bool blockedOverride = false) {
         if (!blockedOverride && isBlocked()) return;
         if (!layoutSupported()) return;
+        if (b) faulted = false;
         b ? onEnable() : onDisable();
         std::get<BoolValue>(enabled) = shouldPersistEnabled() ? b : false;
     }
@@ -194,6 +200,7 @@ protected:
     bool hud = false;
     bool textual = false;
     bool blocked = false;
+    std::atomic<bool> faulted { false };
     Category category;
 
 private:

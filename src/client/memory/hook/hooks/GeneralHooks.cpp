@@ -131,9 +131,32 @@ LRESULT GenericHooks::MainWindow__windowProcCallback(HWND hwnd, UINT msg, WPARAM
                                                                                                   lParam);
 }
 
+static std::mutex g_injectMutex;
+static std::vector<SDK::MouseAction> g_injectQueue;
+
+void GenericHooks::injectMouse(int action, int data, int dx, int dy) {
+    SDK::MouseAction a {};
+    a.dx = static_cast<int16_t>(dx);
+    a.dy = static_cast<int16_t>(dy);
+    a.action = static_cast<int8_t>(action);
+    a.data = static_cast<int8_t>(data);
+    std::lock_guard lk(g_injectMutex);
+    g_injectQueue.push_back(a);
+}
+
 bool GenericHooks::Mouse_processInputQueue(void* a1, void* a2, void* a3, void* a4) {
     // The original consumes the queued inputs, so filter them before it runs
     const auto mouse = SDK::MouseDevice::get();
+
+    {
+        std::lock_guard lk(g_injectMutex);
+        for (auto a : g_injectQueue) {
+            a.x = mouse->x;
+            a.y = mouse->y;
+            mouse->inputs.push_back(a);
+        }
+        g_injectQueue.clear();
+    }
 
     for (auto it = mouse->inputs.begin(); it != mouse->inputs.end();) {
         const auto button = it->action;

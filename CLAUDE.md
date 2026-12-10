@@ -163,9 +163,32 @@ CMake caches absolute paths: if this folder is moved / renamed, delete `out/` fi
   `Actor` stateVector 0x248, aabbShape 0x250, rotation 0x258; `Player` +0x18 for supplies 0x5F8, gameMode 0xAE0, skin 0xAF0, name
   0xC00, packetSender 0x838; `MinecraftGame` cursor-grabbed 0x200, fonts 0x760; the `Level` vtable (exe+1045B040) kept its slots
   around 0xBD..0x150 (0x145 `getRuntimeActorList` matched by code), the `Level` pointer is at Actor +0x200; `MouseDevice` instance =
-  the dword `mov [rip+x], -1` of `Mouse::processInputQueue`. Still dead on 1.26.70: signatures of overlay colour, ping, turn delta,
-  Molang, attack, setNameTag, displayClientMessage, subtitle; not checked: connection info (`RemoteConnectorComposite` returns none
-  on gen70), `Level` fields (player list 0x4E8, level data, name), `ClientInstance` getSoundEngine / getResourcePackManager slots,
-  rendering offsets of ScreenContext / Tessellator / MaterialPtr, UIControl / Item / Block / Dimension / Attribute offsets, every
-  module not in `moduleVerified`. Verified in the game on 1.26.70 (singleplayer): ma4 menu, Replay page, recorder (`rec`), playback
-  (`pkplay` and "Play now" with the Hive set), CPS / FPS / Clock HUD.
+  the dword `mov [rip+x], -1` of `Mouse::processInputQueue`. **v1.14.0 additions**: `HashedString` is 0x38
+  bytes on gen70 (string-compare writes `[key+0x30]`; ma4's 0x30 struct overran the stack, /GS fast-fail in
+  `MaterialPtr::getUIColor` = the crash of 10 modules; fixed with `lastMatchGen70`); `Level` player list map at +0x4E0 (gen65 0x4E8,
+  vtable slot 0x13F returns it), level name at +0x258 (gen65 0x260), `levelData` still +0x90; alt signatures: `LocalPlayer::
+  applyTurnDelta` RVA 35ABF60, `GuiData::displayClientMessage` RVA 1C0CBF0 (`GuiData::messages` = pick(0x150, 0x190)),
+  `GameMode::attack` RVA 3A75300 (vtable slot 0xF; `hkGameModeAttack`, local player = GameMode+8); NetherNet connector vtable slot 3
+  returns `connector+0x238`, `GameConnectionInfo*` = that + 0x18 (RakNet connector unverified, returns none); `ClientInstance`
+  `getResourcePackManager` slot 0x4E (its `load` asserted, so `util::TryGetGameTextureBuffer` returns false on gen70) and no sound
+  player getter found (`getSoundEngine` returns empty on gen70, so ma4's own UI / kill sounds are silent there). Vtable RVAs: local
+  player 0x10428D40, GameMode 0x10447940, ClientInstance 0x105B31B0, NetherNetConnector 0x103BBDC0, Level 0x1045B040. Still dead on
+  1.26.70: signatures of overlay colour (hit flash), ping (`RakPeer::GetAveragePing`, multiplayer only), Molang variable lookup,
+  `Actor::setNameTag`, sound subtitles. Not checked: multiplayer in general, the RakNet connection info, the `GameMode::attack` hook
+  on a real entity (ReachDisplay / ComboCounter / KillNotification), Paperdoll (draws nothing) and ChunkBorders (nothing drawn).
+  **Dev tools (v1.14.0)**: `probe.flag` commands `tr`/`trv`/`trd`/`trclear`/`troff` (`CallTracer`: call counters of hooks / vtable
+  slots), `mm dx dy [n]` / `mi action data` (inject mouse movement / button into the game's input queue), `snd <hexslot>` (call a
+  `ClientInstance` vtable slot as a `NonOwnerPointer` getter and describe the result), `modlist`, `mod <Name> on|off`, `modset
+  A,B,C` (exactly these modules on), `modsoak [secs]` / `modsoakstop` / `modsoakreset` (`ModuleSoak`: turns every module on one
+  after the other, results in `soak.txt`: `try X` without result on the next start = the game crashed and X is skipped as `crash`;
+  `fault X` = caught fault). All module commands need `modules-all.flag` in the same folder (otherwise only `kVerified` modules may
+  run, `SDK::layout::devMode()`). `DEV_TRACE("label")` (`util/DevTrace.h`) logs enter / leave of the first calls of a call site in
+  dev mode. **Fault isolation**: `Listener::isolateFaults()` (true for `Module`) makes `Eventing` dispatch through an SEH wrapper
+  (`Eventing::invokeIsolated`); an access violation / illegal instruction / ... in a module's handler switches the module off
+  (`MODULE FAULT <name>` in the log + one chat line) instead of crashing the game. Fast-fail crashes (/GS cookie, `abort`) cannot be
+  isolated; find them with a debugger that logs exception 0xC0000409 and the ma4.dll return addresses on the stack (a ctypes
+  `WaitForDebugEvent` loop worked well; `ExceptionInformation[0]` 2 = /GS, 7 = abort). Checked in the game on 1.26.70
+  (singleplayer): ma4 menu, Replay page, recorder (`rec`), playback (`pkplay` and "Play now" with the Hive set), HUD modules (screenshots
+  and values compared with the game's own coordinates): CPS, FPS, Clock, Ping (0 ms), Keystrokes, Speed, Direction, CustomCoordinates,
+  DebugInfo, PlayerList (Tab), ComboCounter, ReachDisplay, ItemCounter, EnvironmentChanger; the other modules in `kVerified` only ran
+  for a few seconds without a crash.

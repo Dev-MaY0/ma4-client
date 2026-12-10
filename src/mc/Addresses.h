@@ -204,7 +204,10 @@ public:
             return res;
         },
         "55 41 57 41 56 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 44 0F 29 55 ? 44 0F 29 4D ? 44 0F 29 45 ? 0F 29 7D ? 0F 29 75 ? 48 C7 45 ? ? ? ? ? 49 89 D4"_sig,
-        "LocalPlayer::applyTurnDelta"
+        "LocalPlayer::applyTurnDelta",
+        // 1.26.70 (RVA 35ABF60): the delta pointer is kept in rdi and the player in rsi; reads the camera mode through
+        // the player's +0xDB0 object (found by its xmm6-10 save block + the Vec2 `movsd xmm0,[rdi]`)
+        "55 41 57 41 56 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 44 0F 29 55 ? 44 0F 29 4D ? 44 0F 29 45 ? 0F 29 7D ? 0F 29 75 ? 48 C7 45 ? FE FF FF FF 48 89 D7 48 89 CE 48 8B 89 ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? 48 8D 55"_sig
     };
 
     // see what accesses things in moveinputhandler
@@ -352,7 +355,12 @@ public:
             return res;
         },
         "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 0F 29 B5 ? ? ? ? 48 C7 85 ? ? ? ? ? ? ? ? 4D 89 CD 4D 89 C6 48 89 D6 48 89 CF"_sig,
-        "Actor::attack"
+        "Actor::attack",
+        // 1.26.70: Actor::attack was not found (it is no longer reached through a plain virtual call we could identify), so the
+        // alt pattern is `GameMode::attack(Actor& target, bool, ...)` (RVA 3A75300; GameMode vtable slot 0xF, found because it is
+        // the only GameMode virtual that runs on a left click at an entity while slot 0xE runs on a right click).
+        // PlayerHooks checks `matchedAlt` and installs hkGameModeAttack instead of hkActorAttack.
+        "55 41 57 41 56 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 48 C7 85 ? ? ? ? FE FF FF FF 4C 89 CB 45 89 C6 49 89 D7 48 89 CF 48 8B 41 08 48 8B 88 ? ? ? ? 48 85 C9 74"_sig
     };
 
     inline static SigImpl Actor_getNameTag {
@@ -406,7 +414,10 @@ public:
             return res;
         },
         "55 56 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 48 C7 85 ? ? ? ? ? ? ? ? 44 88 CB"_sig,
-        "GuiData::displayClientMessage"
+        "GuiData::displayClientMessage",
+        // 1.26.70 (RVA 1C0CBF0): same arguments (this, text, optional<string>, bool) but the compiler keeps the bool on the
+        // stack and works with the message vector at +0x190
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 0F 29 BD ? ? ? ? 0F 29 B5 ? ? ? ? 48 C7 85 ? ? ? ? FE FF FF FF 44 88 8D ? ? ? ? 4C 89 C6 49 89 D6 48 89 CF 4C 8B B9 ? ? ? ? 4C 8B A1 ? ? ? ?"_sig
     };
 
     inline static SigImpl ClientInstanceScreenModel_forwardSoundSubtitle {

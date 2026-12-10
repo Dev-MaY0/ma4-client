@@ -15,8 +15,9 @@ std::vector<SDK::Actor*> SDK::Level::getRuntimeActorList() {
 }
 
 std::unordered_map<UUID, SDK::PlayerListEntry>* SDK::Level::getPlayerList() {
+    // 1.26.70: the map pointer moved from 0x4E8 to 0x4E0 (vtable slot 0x13F returns it too)
     return *reinterpret_cast<std::unordered_map<UUID, SDK::PlayerListEntry>**>(reinterpret_cast<uintptr_t>(this) +
-                                                                               0x4E8);
+                                                                               SDK::layout::pick(0x4E8, 0x4E0));
 }
 
 SDK::HitResult* SDK::Level::getHitResult() {

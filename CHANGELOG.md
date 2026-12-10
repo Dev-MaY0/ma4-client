@@ -3,6 +3,43 @@
 All notable changes to ma4 Client. Versions follow `MAJOR.MINOR.PATCH`; the current version lives in
 `src/client/Ma4.h` (`Ma4::version`).
 
+## [1.14.0] - 2026-12-11
+
+**Minecraft 1.26.70: nearly every module runs again.** The HUD modules, the player list, the nick name / skin tools and the
+Discord presence were checked in a singleplayer game (see Known for what could not be).
+
+### Fixed
+- **Crash of ten modules on 1.26.70** (Health warning, Chunk borders, Armor HUD, Paperdoll, Hitboxes, Movable scoreboard / boss bar /
+  coordinates, Item counter, WAILA): the game's `HashedString` grew by 8 bytes, ma4's copy was too small and the stack check of
+  `MaterialPtr::getUIColor` ended the game.
+- **Player list / level name** (Player list, Skin stealer, Replay folder names) read the wrong `Level` offsets on 1.26.70 and ended
+  in `bad_alloc`; both are found again.
+- **Free look / zoom / gyro** (turn delta), **chat messages from ma4** (`displayClientMessage`) and **combo / reach / kill messages**
+  (`GameMode::attack`) have alternative signatures for 1.26.70.
+- **Connection info** (server name / address for Server display and Discord presence) is read again from the NetherNet connector on
+  1.26.70 (checked: the strings are valid; a RakNet server shows none yet).
+- **`ClientInstance::getResourcePackManager`** uses the new vtable slot; the texture helper `util::TryGetGameTextureBuffer` reports
+  "not found" on 1.26.70 because the game asserts in `ResourcePackManager::load` (nothing in ma4 uses it).
+
+### Added
+- **A module that crashes inside its event handler no longer takes the game down**: access violations, illegal instructions and
+  C++ exceptions in a module's handlers are caught, the module is switched off and ma4 says so in the chat and the log
+  (`MODULE FAULT <name>`).
+- **Modules allowed on 1.26.70** (`SDK::layout::moduleVerified`): 17 modules were run and looked at, 31 more ran for several seconds
+  without a crash or a caught fault. Paperdoll and Chunk borders stay off on 1.26.70 (they draw nothing there).
+- Developer tools (only with `%LOCALAPPDATA%\ma4\probe.flag`): call counters (`tr`, `trv`, `trd`), mouse injection (`mm`, `mi`),
+  sound getter probe (`snd`), module switching (`modlist`, `mod`, `modset`) and the module soak test (`modsoak`, needs
+  `modules-all.flag`), trace points (`DEV_TRACE`).
+
+### Known (1.26.70)
+- Not checked in the game: multiplayer (ma4 was never injected into a server on 1.26.70), the RakNet connection info, the
+  `GameMode::attack` hook on a real mob / player (Reach display, Combo counter, Kill notification), what Armor HUD, Bow indicator,
+  WAILA, Hitboxes, Block outline, Fullbright, Zoom, Free look and the other modules in the second group of the list draw or change
+  (they only ran without a crash).
+- Still dead signatures: overlay colour (hit flash), ping (`RakPeer::GetAveragePing`, server only), Molang variables, `Actor::
+  setNameTag`, sound subtitles. ma4's own UI sounds and kill sounds stay silent (no sound player getter found).
+- Paperdoll and Chunk borders do not draw and cannot be turned on.
+
 ## [1.13.0] - 2026-12-10
 
 **Minecraft 1.26.70 is supported** (checked in singleplayer): the game starts with ma4, the menu / launcher / Replay page work and
@@ -29,7 +66,7 @@ been checked there (see Known).
   lookup, `Actor::setNameTag`) return quietly when the signature was not found.
 - `RemoteConnectorComposite::getConnectionInfo()` returns no connection on 1.26.70 (the old offsets read garbage and the Discord
   presence crashed on it).
-- CHANGELOG: the 1.12.1 entry had a BEL character where `` of the flag path should be.
+- CHANGELOG: the 1.12.1 entry had a BEL character where the `\a` of the flag path was.
 
 ### Known (1.26.70)
 - Still dead signatures: overlay colour (hit flash), ping, turn delta (freelook / zoom), Molang variables, `Actor::attack`

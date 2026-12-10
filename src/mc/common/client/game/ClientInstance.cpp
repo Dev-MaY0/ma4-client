@@ -42,12 +42,18 @@ SDK::Options* SDK::ClientInstance::getOptions() {
 SDK::NonOwnerPointer<SDK::SoundPlayerInterface> SDK::ClientInstance::getSoundEngine() {
     NonOwnerPointer<SoundPlayerInterface> soundEngine;
 
+    // 1.26.70: slot 0x13A is another function now (it returns a GuiData-like pointer and ignores the out parameter) and none of
+    // the NonOwnerPointer getters of the new vtable was identified as the sound player, so ma4's own UI / kill sounds stay silent
+    // there (the empty pointer makes util::PlaySoundUI do nothing)
+    if (layout::gen70) return soundEngine;
+
     memory::callVirtual<void, NonOwnerPointer<SoundPlayerInterface>&>(this, 0x13A, soundEngine);
     return soundEngine;
 }
 
 SDK::ResourcePackManager& SDK::ClientInstance::getResourcePackManager() {
-    return *memory::callVirtual<ResourcePackManager*>(this, 0x5F);
+    // 1.26.70: slot 0x4E (`mov rax,[rcx+0x6B8]; ret`), the other generation keeps 0x5F
+    return *memory::callVirtual<ResourcePackManager*>(this, layout::pick(0x5F, 0x4E));
 }
 
 void SDK::ClientInstance::grabCursor() {

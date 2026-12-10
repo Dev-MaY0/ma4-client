@@ -10,6 +10,12 @@ class GenericHooks : public HookGroup {
     static void* __fastcall GameRenderer_renderCurrentFrame(void* rend);
     static LRESULT __fastcall MainWindow__windowProcCallback(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static bool __fastcall Mouse_processInputQueue(void* a1, void* a2, void* a3, void* a4);
+    /// developer tool (probe.cmd `mm dx dy`, `mi action data`): queue a mouse input that the game processes like a real one
+    /// (action 0 = move, 1 = left button, 2 = right, 3 = middle, 4 = wheel; data = 1 down / 0 up, wheel +-120)
+public:
+    static void injectMouse(int action, int data, int dx, int dy);
+
+private:
     static BOOL __stdcall hkLoadLibraryW(LPCWSTR lib);
     static int __fastcall RakPeer_getAveragePing(void* obj, char* guidOrAddy);
     static void __fastcall LocalPlayer_applyTurnDelta(void* obj, Vec2& vec);

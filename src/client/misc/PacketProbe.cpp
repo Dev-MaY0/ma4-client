@@ -1,9 +1,15 @@
 #include "pch.h"
 #include "PacketProbe.h"
 #include "util/logger.h"
+#include "util/Util.h"
 #include "mc/common/network/MinecraftPackets.h"
 #include "vhook/vtable_hook.h"
 #include "PacketReplay.h"
+#include "CallTracer.h"
+#include "ModuleSoak.h"
+#include "mc/common/client/game/ClientInstance.h"
+#include "mc/common/client/sound/SoundPlayerInterface.h"
+#include "client/memory/hook/hooks/GeneralHooks.h"
 #include "ReplayCodec.h"
 #include "client/Ma4.h"
 #include "mc/common/world/level/Level.h"
@@ -13,6 +19,42 @@
 #include "mc/common/entity/component/StateVectorComponent.h"
 #include "mc/common/entity/component/AABBShapeComponent.h"
 #include <atomic>
+
+namespace {
+    // dev helper (no C++ objects, so it may use SEH): a NonOwnerPointer {control block, count, T*} is valid when the control
+    // block's flag is set; vt receives the vtable of T when the pointer reads
+    bool describeNonOwner(const uintptr_t* out, uintptr_t& vt) {
+        bool valid = false;
+        __try {
+            valid = out[0] && *reinterpret_cast<uint8_t*>(out[0]) != 0;
+            if (out[2]) vt = *reinterpret_cast<uintptr_t*>(out[2]);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        return valid;
+    }
+    // the first slots of a vtable as exe-relative addresses (dev)
+    bool readSlots(uintptr_t vt, uintptr_t* dst, int count) {
+        __try {
+            for (int i = 0; i < count; ++i) dst[i] = reinterpret_cast<uintptr_t*>(vt)[i];
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+    std::string vtableSlots(uintptr_t vt, int count) {
+        std::string s;
+        uintptr_t slots[16] {};
+        if (count > 16) count = 16;
+        if (!readSlots(vt, slots, count)) return s;
+        const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        for (int i = 0; i < count; ++i) {
+            char buf[24];
+            sprintf_s(buf, "%llX ", static_cast<unsigned long long>(slots[i] > base ? slots[i] - base : slots[i]));
+            s += buf;
+        }
+        return s;
+    }
+}
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -427,7 +469,43 @@ namespace {
         }
         std::filesystem::remove(cmdPath, ec);
         Logger::Info("PROBE command: '{}'", line);
-        if (line.rfind("clear", 0) == 0) {
+        if (CallTracer::command(line) || ModuleSoak::command(line)) {
+            // handled by the call tracer (tr / trv / trd / trclear / troff) or the module soak (mod*)
+        } else if (line.rfind("mm", 0) == 0) {
+            int dx = 0, dy = 0, n = 1;
+            if (sscanf_s(line.c_str(), "mm %d %d %d", &dx, &dy, &n) >= 2) {
+                for (int i = 0; i < (n > 1 ? n : 1); ++i) GenericHooks::injectMouse(0, 0, dx, dy);
+                Logger::Info("PROBE mouse move {} {} x{}", dx, dy, n);
+            }
+        } else if (line.rfind("snd", 0) == 0) {
+            // dev: call a ClientInstance vtable slot as `void get(NonOwnerPointer<T>& out)` ({control block, count, T*}) and
+            // describe what came back; "snd 14D play" also plays a UI sound through it
+            unsigned slot = 0;
+            if (sscanf_s(line.c_str(), "snd %x", &slot) == 1) {
+                if (auto* ci = SDK::ClientInstance::get()) {
+                    alignas(16) uintptr_t out[8] {};
+                    using Fn = void* (*)(void*, void*);
+                    auto fn = reinterpret_cast<Fn*>(*reinterpret_cast<void***>(ci))[slot];
+                    fn(ci, out);
+                    const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+                    uintptr_t vt = 0;
+                    const bool valid = describeNonOwner(out, vt);
+                    Logger::Info("PROBE snd slot {:X}: ctrl={:X} count={:X} ptr={:X} valid={} vtable rva {:X} slots {}", slot, out[0],
+                                 out[1], out[2], valid, vt ? vt - base : 0, vt ? vtableSlots(vt, 6) : std::string {});
+                    if (line.find("play") != std::string::npos && valid && out[2]) {
+                        auto* obj = reinterpret_cast<SDK::SoundPlayerInterface*>(out[2]);
+                        const auto r = obj->playUI("random.click", 1.f, 1.f);
+                        Logger::Info("PROBE snd playUI returned {}", r);
+                    }
+                }
+            }
+        } else if (line.rfind("mi", 0) == 0) {
+            int action = 0, data = 0;
+            if (sscanf_s(line.c_str(), "mi %d %d", &action, &data) == 2) {
+                GenericHooks::injectMouse(action, data, 0, 0);
+                Logger::Info("PROBE mouse input action {} data {}", action, data);
+            }
+        } else if (line.rfind("clear", 0) == 0) {
             std::lock_guard lk(g_capMutex);
             g_cap.clear();
             g_capBytes = 0;
@@ -513,6 +591,7 @@ void PacketProbe::onTick(void* level) {
     if (!enabled()) return;
     pollCommands();
     stepPlay();
+    ModuleSoak::onTick();
 }
 
 bool PacketProbe::enabled() {

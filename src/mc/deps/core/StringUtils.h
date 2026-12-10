@@ -35,6 +35,10 @@ namespace SDK {
 
     private:
         HashedString* lastCompare;
+        // 1.26.70: the game's HashedString is 0x38 bytes (string variant index at +0x28, last match at +0x30) and its string
+        // compare writes the last match back into the key. Without this spare qword a HashedString on the stack was
+        // overrun by 8 bytes (the /GS cookie failed in MaterialPtr::getUIColor and killed the game).
+        uintptr_t lastMatchGen70 = 0;
 
     public:
         HashedString(int64_t hash, std::string text)

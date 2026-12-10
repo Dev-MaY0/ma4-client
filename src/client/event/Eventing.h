@@ -45,7 +45,11 @@ public:
             if ((registration.callback.callWhileInactive || state->listener->shouldListen()) &&
                 state->listener->shouldListenToEvent(EventType::hash)) {
                 const bool isCancel = ev.isCancellable();
-                (state->listener->*registration.callback.fptr)(ev);
+                if (state->listener->isolateFaults()) {
+                    if (!invokeIsolated(state->listener, registration.callback.fptr, ev)) continue;
+                } else {
+                    (state->listener->*registration.callback.fptr)(ev);
+                }
                 if (isCancel) {
                     auto& cEv = reinterpret_cast<Cancellable&>(ev);
                     if (cEv.isCancelled()) {
@@ -115,6 +119,9 @@ public:
     [[nodiscard]] static Eventing& get();
 
 private:
+    /// Calls the handler inside an SEH + C++ exception guard; false when it crashed (the listener was told)
+    static bool invokeIsolated(Listener* listener, EventListenerFunc fn, Event& ev);
+
     struct ListenerState {
         explicit ListenerState(Listener* listener)
             : listener(listener) {}

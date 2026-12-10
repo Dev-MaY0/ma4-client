@@ -17,6 +17,12 @@ namespace SDK::layout {
     /// instead of reading memory at offsets nobody checked.
     bool moduleVerified(std::string_view name);
 
+    /// Developer tool (needs `%LOCALAPPDATA%\ma4\modules-all.flag`): lets exactly this module run although it is not verified
+    /// ("" = none). The module soak in client/misc/ModuleSoak.cpp uses it to try the modules one at a time.
+    void devAllow(std::string_view name);
+    /// true when %LOCALAPPDATA%\ma4\modules-all.flag exists (developer soak mode)
+    bool devMode();
+
     /// `major.minor.build` of the game's exe ("1.26.70")
     void setGameVersion(int major, int minor, int build);
 }
